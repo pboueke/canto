@@ -24,7 +24,12 @@ import {
   tryLoadJournal,
   verifyJournalKey,
 } from '@/hooks/useStorage';
-import { deriveKey, DEFAULT_KDF_ITERATIONS } from '@/lib/encryption/password';
+import {
+  deriveKey,
+  DEFAULT_KDF_ITERATIONS,
+  LEGACY_KDF_ITERATIONS,
+} from '@/lib/encryption/password';
+import { createUnlockRateLimiter } from '@/lib/encryption/ratelimit';
 import { base64ToUint8, releaseAndZeroAesKey } from '@/lib/encryption/utils';
 import { useJournalKeys } from '@/contexts/JournalKeyContext';
 import { useSyncManager } from '@/contexts/SyncManagerContext';
@@ -33,7 +38,12 @@ import { ThemePickerModal } from '@/components/home/ThemePickerModal';
 import { ConfirmDeleteModal } from './ConfirmDeleteModal';
 import { ChangePasswordModal, type ReencryptionProgress } from './ChangePasswordModal';
 import { RecoverPagesModal } from './RecoverPagesModal';
-import { isBiometricAvailable } from '@/lib/biometric';
+import {
+  authenticateBiometric,
+  clearBiometricKey,
+  isBiometricAvailable,
+  storeBiometricKey,
+} from '@/lib/biometric';
 import type { ReencryptionResult } from '@/lib/storage/types';
 import { type ThemeName, themes } from '@/styles/themes';
 import type { JournalContent, JournalSettings as JournalSettingsType } from 'canto-data';
@@ -147,10 +157,15 @@ export function JournalSettings({
           setDeleteError(t.home.wrongPassword);
           return;
         }
+        const limiter = createUnlockRateLimiter(journal.id);
+        if (!(await limiter.attempt())) {
+          setDeleteError(t.home.tooManyAttempts);
+          return;
+        }
         const trialKey = await deriveKey(
           password,
           base64ToUint8(journal.salt),
-          journal.kdfIterations ?? DEFAULT_KDF_ITERATIONS,
+          journal.kdfIterations ?? LEGACY_KDF_ITERATIONS,
         );
         let verdict: Awaited<ReturnType<typeof verifyJournalKey>>;
         try {
@@ -162,10 +177,12 @@ export function JournalSettings({
           setDeleteError(t.home.wrongPassword);
           return;
         }
+        await limiter.reset();
       }
       try {
         manager?.cancelSync(journal.id);
         clearKey(journal.id);
+        await clearBiometricKey(journal.id);
         await deleteJournal(journal.id);
         // Clear sync state (lastSync, lastRemoteSalt) so a later recreate/re-import
         // doesn't inherit stale data.
@@ -211,10 +228,14 @@ export function JournalSettings({
         // (PBKDF2 always succeeds regardless of password — must actually try to decrypt)
         if (journal.secure) {
           if (!currentPwd || !journal.salt) throw new Error(t.home.wrongPassword);
+          const limiter = createUnlockRateLimiter(journal.id);
+          if (!(await limiter.attempt())) {
+            throw new Error(t.home.tooManyAttempts);
+          }
           const trialKey = await deriveKey(
             currentPwd,
             base64ToUint8(journal.salt),
-            journal.kdfIterations ?? DEFAULT_KDF_ITERATIONS,
+            journal.kdfIterations ?? LEGACY_KDF_ITERATIONS,
           );
           let verdict: Awaited<ReturnType<typeof verifyJournalKey>>;
           try {
@@ -223,6 +244,7 @@ export function JournalSettings({
             releaseAndZeroAesKey(trialKey);
           }
           if (verdict !== 'valid') throw new Error(t.home.wrongPassword);
+          await limiter.reset();
         }
 
         // Step 2: Always rotate salt on any password change (add, change, or removal)
@@ -288,9 +310,13 @@ export function JournalSettings({
         // JournalScreen keeps ChangePasswordModal mounted to show results and
         // skippedAttachments.
         if (newPwd && newKey) {
+          if (journal.biometric) {
+            await storeBiometricKey(journal.id, newKey);
+          }
           setKey(journal.id, newKey);
           newKeyCommitted = true;
         } else {
+          await clearBiometricKey(journal.id);
           await deriveAndCache(journal.id, '', newSalt, undefined);
         }
 
@@ -522,6 +548,14 @@ export function JournalSettings({
               <Switch
                 value={!!journal.biometric}
                 onValueChange={async (val) => {
+                  // Require biometric re-authentication before disabling or enabling
+                  const authenticated = await authenticateBiometric(t.home.biometricReason);
+                  if (!authenticated) return;
+                  if (val && journal.secure && derivedKey) {
+                    await storeBiometricKey(journal.id, derivedKey);
+                  } else if (!val) {
+                    await clearBiometricKey(journal.id);
+                  }
                   const updated = { ...journal, biometric: val };
                   await saveJournalMetadata(updated, derivedKey ?? undefined);
                   onJournalChanged();

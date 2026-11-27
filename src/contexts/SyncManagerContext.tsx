@@ -13,6 +13,7 @@ import { useGoogleAuth } from './GoogleAuthContext';
 import { useJournalKeys } from './JournalKeyContext';
 import { SyncManager, type SyncState } from '@/lib/sync/manager';
 import { GDriveRemoteStore } from '@/lib/sync/gdrive';
+import { clearSyncDebugTrace } from '@/lib/sync/debug-trace';
 import { getLocalStore } from '@/hooks/useStorage';
 import type { SyncProvider, SyncRunOutcome } from '@/lib/sync';
 
@@ -128,6 +129,7 @@ export function SyncManagerProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!accessToken) {
       managerRef.current?.disconnect();
+      clearSyncDebugTrace();
     }
   }, [accessToken]);
 

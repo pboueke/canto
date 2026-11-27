@@ -5,7 +5,7 @@ import {
   JournalKeyProvider,
   useJournalKeys,
 } from '@/contexts/JournalKeyContext';
-import { deriveKey, DEFAULT_KDF_ITERATIONS } from '@/lib/encryption/password';
+import { deriveKey, LEGACY_KDF_ITERATIONS } from '@/lib/encryption/password';
 
 const mockPurgeAttachmentDisplayCache = jest.fn();
 const mockPurgeEncryptedAttachmentDisplayCache = jest.fn();
@@ -70,7 +70,7 @@ describe('JournalKeyContext', () => {
     expect(cached).toBe(derived!);
   });
 
-  it('deriveAndCache defaults to DEFAULT_KDF_ITERATIONS', async () => {
+  it('deriveAndCache defaults to LEGACY_KDF_ITERATIONS when iterations are omitted', async () => {
     const { result } = renderHook(() => useJournalKeys(), { wrapper });
 
     let keyDefault: Uint8Array;
@@ -83,7 +83,7 @@ describe('JournalKeyContext', () => {
         'j3b',
         'password',
         SALT_B64,
-        DEFAULT_KDF_ITERATIONS,
+        LEGACY_KDF_ITERATIONS,
       );
     });
 
@@ -220,7 +220,11 @@ describe('JournalKeyContext — default context (no provider)', () => {
     result.current.onJournalLocked('x', () => {})();
     result.current.markReadOnly('x');
     result.current.dismissLockScreen();
-    expect(result.current.getOverlayState()).toEqual({ covered: false, locked: false });
+    expect(result.current.getOverlayState()).toEqual({
+      covered: false,
+      locked: false,
+      locking: false,
+    });
     const lease = result.current.createLease('x');
     expect(result.current.isLeaseValid(lease)).toBe(false);
     result.current.subscribePrivacyCover(() => {})();
@@ -405,14 +409,15 @@ describe('JournalKeyContext — AppState auto-lock', () => {
     const { result } = renderHook(() => useJournalKeys(), { wrapper });
 
     const key = new Uint8Array(32).fill(0xff);
-    act(() => {
+    await act(async () => {
       result.current.setKey('j-periodic', key);
+      await Promise.resolve();
     });
 
-    // Advance past 30s interval + auto-lock timeout
+    // Advance past exact auto-lock deadline timer
     await act(async () => {
-      jest.advanceTimersByTime(30_001);
-      // Flush the async getAutoLockTimeout inside setInterval
+      jest.advanceTimersByTime(10);
+      await Promise.resolve();
       await Promise.resolve();
       await Promise.resolve();
     });
@@ -658,11 +663,15 @@ describe('JournalKeyContext privacy cover and pre-lock flush', () => {
     });
     expect(lockedDuringFlush).toBe(true);
     const state = result.current.getOverlayState();
-    expect(state).toEqual({ covered: false, locked: true });
+    expect(state).toEqual({ covered: false, locked: true, locking: false });
     // Stable identity while nothing changes (useSyncExternalStore snapshot).
     expect(result.current.getOverlayState()).toBe(state);
     act(() => result.current.dismissLockScreen());
-    expect(result.current.getOverlayState()).toEqual({ covered: false, locked: false });
+    expect(result.current.getOverlayState()).toEqual({
+      covered: false,
+      locked: false,
+      locking: false,
+    });
     act(() => result.current.dismissLockScreen());
     expect(listener).toHaveBeenCalled();
   });

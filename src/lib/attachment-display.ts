@@ -24,6 +24,8 @@ const MAX_IDLE_DISPLAY_BYTES = 64 * 1024 * 1024;
 const displays = new Map<string, CachedDisplay>();
 interface PendingDisplay {
   work: Promise<CachedDisplay>;
+  controller: AbortController;
+  activeCallers: number;
   /**
    * Encrypted work begun before a background transition must not publish a
    * newly decrypted URI afterwards. The source visitor is already cooperative
@@ -186,22 +188,39 @@ export async function materializeAttachmentDisplay(
   derivedKey?: Uint8Array,
   signal?: AbortSignal,
 ): Promise<AttachmentDisplayLease> {
+  throwIfAborted(signal);
   const key = displayKey(attachment);
   const existing = displays.get(key);
-  if (existing) return acquire(key, existing);
+  if (existing && !existing.disposed) return acquire(key, existing);
 
   let inFlight = pending.get(key);
   if (!inFlight) {
+    const controller = new AbortController();
     const work =
       Platform.OS === 'web'
-        ? createWebDisplay(store, attachment, derivedKey, signal)
-        : createNativeDisplay(store, attachment, derivedKey, signal);
+        ? createWebDisplay(store, attachment, derivedKey, controller.signal)
+        : createNativeDisplay(store, attachment, derivedKey, controller.signal);
     inFlight = {
       work,
+      controller,
+      activeCallers: 0,
       encryptedCacheEpoch: attachment.encrypted ? encryptedCacheEpoch : null,
     };
     pending.set(key, inFlight);
   }
+  inFlight.activeCallers++;
+  let callerAborted = false;
+  let detachCaller = false;
+  const onCallerAbort = () => {
+    if (detachCaller) return;
+    detachCaller = true;
+    callerAborted = true;
+    inFlight!.activeCallers = Math.max(0, inFlight!.activeCallers - 1);
+    if (inFlight!.activeCallers === 0) {
+      inFlight!.controller.abort();
+    }
+  };
+  signal?.addEventListener('abort', onCallerAbort, { once: true });
   try {
     const display = await inFlight.work;
     if (
@@ -209,21 +228,34 @@ export async function materializeAttachmentDisplay(
       inFlight.encryptedCacheEpoch !== null &&
       inFlight.encryptedCacheEpoch !== encryptedCacheEpoch
     ) {
-      // A background transition occurred while native/web materialization was
+      // A background or lock transition occurred while materialization was
       // in flight. Dispose the completed opaque file/blob rather than publish
-      // decrypted bytes into the post-background cache.
+      // decrypted bytes into the post-background/post-lock cache.
       removeDisplay(key, display);
+      throw new Error('Attachment display materialization cancelled');
+    }
+    if (callerAborted || signal?.aborted) {
+      if (display.refs === 0 && display.encrypted) removeDisplay(key, display);
+      throw new Error('Attachment display materialization cancelled');
+    }
+    if (display.disposed) {
       throw new Error('Attachment display materialization cancelled');
     }
     displays.set(key, display);
     return acquire(key, display);
   } finally {
+    signal?.removeEventListener('abort', onCallerAbort);
+    if (!detachCaller) {
+      detachCaller = true;
+      inFlight.activeCallers = Math.max(0, inFlight.activeCallers - 1);
+    }
     if (pending.get(key) === inFlight) pending.delete(key);
   }
 }
 
 /** Release all completed display files, for journal lock/logout and tests. */
 export function purgeAttachmentDisplayCache(): void {
+  encryptedCacheEpoch++;
   for (const [key, display] of displays) removeDisplay(key, display);
 }
 

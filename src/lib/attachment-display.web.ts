@@ -21,6 +21,8 @@ const MAX_IDLE_DISPLAY_BYTES = 64 * 1024 * 1024;
 const displays = new Map<string, CachedDisplay>();
 interface PendingDisplay {
   work: Promise<CachedDisplay>;
+  controller: AbortController;
+  activeCallers: number;
   encryptedCacheEpoch: number | null;
 }
 const pending = new Map<string, PendingDisplay>();
@@ -118,18 +120,35 @@ export async function materializeAttachmentDisplay(
   derivedKey?: Uint8Array,
   signal?: AbortSignal,
 ): Promise<AttachmentDisplayLease> {
+  throwIfAborted(signal);
   const key = displayKey(attachment);
   const existing = displays.get(key);
-  if (existing) return acquire(key, existing);
+  if (existing && !existing.disposed) return acquire(key, existing);
 
   let inFlight = pending.get(key);
   if (!inFlight) {
+    const controller = new AbortController();
     inFlight = {
-      work: createWebDisplay(store, attachment, derivedKey, signal),
+      work: createWebDisplay(store, attachment, derivedKey, controller.signal),
+      controller,
+      activeCallers: 0,
       encryptedCacheEpoch: attachment.encrypted ? encryptedCacheEpoch : null,
     };
     pending.set(key, inFlight);
   }
+  inFlight.activeCallers++;
+  let callerAborted = false;
+  let detachCaller = false;
+  const onCallerAbort = () => {
+    if (detachCaller) return;
+    detachCaller = true;
+    callerAborted = true;
+    inFlight!.activeCallers = Math.max(0, inFlight!.activeCallers - 1);
+    if (inFlight!.activeCallers === 0) {
+      inFlight!.controller.abort();
+    }
+  };
+  signal?.addEventListener('abort', onCallerAbort, { once: true });
   try {
     const display = await inFlight.work;
     if (
@@ -140,14 +159,27 @@ export async function materializeAttachmentDisplay(
       removeDisplay(key, display);
       throw new Error('Attachment display materialization cancelled');
     }
+    if (callerAborted || signal?.aborted) {
+      if (display.refs === 0 && display.encrypted) removeDisplay(key, display);
+      throw new Error('Attachment display materialization cancelled');
+    }
+    if (display.disposed) {
+      throw new Error('Attachment display materialization cancelled');
+    }
     displays.set(key, display);
     return acquire(key, display);
   } finally {
+    signal?.removeEventListener('abort', onCallerAbort);
+    if (!detachCaller) {
+      detachCaller = true;
+      inFlight.activeCallers = Math.max(0, inFlight.activeCallers - 1);
+    }
     if (pending.get(key) === inFlight) pending.delete(key);
   }
 }
 
 export function purgeAttachmentDisplayCache(): void {
+  encryptedCacheEpoch++;
   for (const [key, display] of displays) removeDisplay(key, display);
 }
 

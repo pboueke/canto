@@ -26,6 +26,7 @@ import {
   useSavePage,
   useDeletePage,
   useJournalTags,
+  useJournalOverview,
   useAttachment,
   saveDraft,
   getDraft,
@@ -33,6 +34,7 @@ import {
 } from '@/hooks/useStorage';
 import { useJournalKeys } from '@/contexts/JournalKeyContext';
 import { useKeyLease } from '@/hooks/useKeyLease';
+import { useBiometricGate } from '@/hooks/useBiometricGate';
 import { generateThumbnail } from '@/lib/thumbnail';
 import { canGenerateThumbnailFromAttachment } from '@/lib/pagePreview';
 import { downloadAttachment } from '@/lib/downloadAttachment';
@@ -101,6 +103,12 @@ export default function PageScreen() {
   // the write, which a value captured at render cannot see.
   const leaseIsLive = useCallback(() => !!lease && isLeaseValid(lease), [lease, isLeaseValid]);
   const { page, loading, error: pageError } = usePage(journalId, id, derivedKey);
+  const { overview: journalOverview } = useJournalOverview(journalId, derivedKey);
+  const { biometricPending } = useBiometricGate({
+    journalId,
+    biometric: journalOverview?.metadata?.biometric,
+    secure: journalOverview?.metadata?.secure,
+  });
   const { save } = useSavePage(journalId, derivedKey);
   const { deletePage } = useDeletePage(journalId, derivedKey);
   const { tags: journalTags } = useJournalTags(journalId, derivedKey);
@@ -682,7 +690,7 @@ export default function PageScreen() {
 
   // No key in memory (web reload, deep link) and the page does not open:
   // the journal is locked, not empty.
-  if ((revoked && locked) || locking || (!derivedKey && !!pageError)) {
+  if ((revoked && locked) || locking || biometricPending || (!derivedKey && !!pageError)) {
     return (
       <ThemeContext.Provider value={themeContextValue}>
         <LockedPlaceholder />

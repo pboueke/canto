@@ -10,6 +10,7 @@ import { LanguagePickerModal } from '@/components/home/LanguagePickerModal';
 import { SecuritySettingsModal } from '@/components/home/SecuritySettingsModal';
 import { DevMenu } from '@/components/dev/DevMenu';
 import { webModalContent } from '@/styles/web';
+import { PrivacyShield } from '@/components/common/PrivacyShield';
 
 const CANTO_REPO_URL = 'https://github.com/pboueke/canto';
 
@@ -261,7 +262,7 @@ export function InfoBox({ devUnlocked }: InfoBoxProps) {
               </ScrollView>
             )}
 
-            {devUnlocked && (
+            {__DEV__ && devUnlocked && (
               <Pressable
                 onPress={() => {
                   setShowChangelog(false);
@@ -297,6 +298,7 @@ export function InfoBox({ devUnlocked }: InfoBoxProps) {
             </Pressable>
           </View>
         </View>
+        <PrivacyShield />
       </Modal>
 
       <Modal
@@ -364,9 +366,12 @@ export function InfoBox({ devUnlocked }: InfoBoxProps) {
             </Pressable>
           </View>
         </View>
+        <PrivacyShield />
       </Modal>
 
-      <DevMenu visible={showDevMenu} onClose={() => setShowDevMenu(false)} />
+      {__DEV__ && devUnlocked && (
+        <DevMenu visible={showDevMenu} onClose={() => setShowDevMenu(false)} />
+      )}
     </View>
   );
 }

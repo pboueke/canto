@@ -89,8 +89,20 @@ async function ensureInitialized(): Promise<LocalStore> {
   return initPromise;
 }
 
+const derivedKeyIds = new WeakMap<Uint8Array, number>();
+let nextDerivedKeyId = 1;
+
+function derivedKeyToken(derivedKey: Uint8Array): number {
+  let id = derivedKeyIds.get(derivedKey);
+  if (id === undefined) {
+    id = nextDerivedKeyId++;
+    derivedKeyIds.set(derivedKey, id);
+  }
+  return id;
+}
+
 function journalOverviewRequestKey(id: string, derivedKey?: Uint8Array | null): string {
-  return `${id}:${derivedKey ? uint8ToBase64(derivedKey) : 'device'}`;
+  return `${id}:${derivedKey ? `k${derivedKeyToken(derivedKey)}` : 'device'}`;
 }
 
 async function loadJournalOverview(

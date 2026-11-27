@@ -66,25 +66,31 @@ describe('Rate limiter — escalating lockout', () => {
     jest.restoreAllMocks();
   });
 
-  it('attempts reset after lockout expires', async () => {
-    const now = Date.now();
-    jest.spyOn(Date, 'now').mockReturnValue(now);
+  it('attempts remain cumulative across lockout expiries and escalate to 5min and 30min', async () => {
+    let now = 1_700_000_000_000;
+    const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => now);
 
-    const limiter = createUnlockRateLimiter();
-    for (let i = 0; i < 6; i++) await limiter.attempt();
+    try {
+      const limiter = createUnlockRateLimiter();
+      // 1-5 allowed, 6th triggers 30s lockout
+      for (let i = 0; i < 5; i++) expect(await limiter.attempt()).toBe(true);
+      expect(await limiter.attempt()).toBe(false);
+      expect(await limiter.lockoutRemaining()).toBe(30_000);
 
-    // Past lockout
-    jest.spyOn(Date, 'now').mockReturnValue(now + 31_000);
-    // This attempt resets counter and allows
-    expect(await limiter.attempt()).toBe(true);
-    // Should be able to do 4 more (total 5 since reset)
-    for (let i = 0; i < 4; i++) {
-      expect(await limiter.attempt()).toBe(true);
+      // Past 30s lockout -> 7-10 allowed (4 attempts), 11th triggers 5min lockout
+      now += 31_000;
+      for (let i = 0; i < 4; i++) expect(await limiter.attempt()).toBe(true);
+      expect(await limiter.attempt()).toBe(false);
+      expect(await limiter.lockoutRemaining()).toBe(5 * 60_000);
+
+      // Past 5min lockout -> 12-15 allowed (4 attempts), 16th triggers 30min lockout
+      now += 5 * 60_000 + 1_000;
+      for (let i = 0; i < 4; i++) expect(await limiter.attempt()).toBe(true);
+      expect(await limiter.attempt()).toBe(false);
+      expect(await limiter.lockoutRemaining()).toBe(30 * 60_000);
+    } finally {
+      nowSpy.mockRestore();
     }
-    // 6th since reset triggers lockout again
-    expect(await limiter.attempt()).toBe(false);
-
-    jest.restoreAllMocks();
   });
 
   it('state persists across limiter instances', async () => {

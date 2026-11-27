@@ -22,6 +22,7 @@ import { SyncProviderModal } from '@/components/home/SyncProviderModal';
 import type { RemoteJournalMeta } from '@/lib/sync';
 import type { SyncProvider } from '@/lib/sync/types';
 import { webModalContent } from '@/styles/web';
+import { PrivacyShield } from '@/components/common/PrivacyShield';
 
 const PROVIDER_LABELS: Record<SyncProvider, string> = {
   gdrive: 'Google',
@@ -316,6 +317,7 @@ export function AccountButton() {
             )}
           </View>
         </Pressable>
+        <PrivacyShield />
       </Modal>
 
       {/* Manage journals modal */}
@@ -445,6 +447,7 @@ export function AccountButton() {
             </Pressable>
           </View>
         </View>
+        <PrivacyShield />
       </Modal>
 
       {/* Delete confirmation modal */}
@@ -535,6 +538,7 @@ export function AccountButton() {
             </View>
           </View>
         </View>
+        <PrivacyShield />
       </Modal>
     </>
   );

@@ -3,6 +3,7 @@ import { ActivityIndicator, Modal, Pressable, StyleSheet, Switch, Text, View } f
 import { Feather } from '@expo/vector-icons';
 import { useTheme } from '@/hooks/useTheme';
 import { useI18n } from '@/hooks/useI18n';
+import { useJournalKeys } from '@/contexts/JournalKeyContext';
 import { getLocalStore } from '@/hooks/useStorage';
 import { exportJournal, isExportError, type ExportProgress } from '@/lib/backup';
 import { StorageIntegrityError } from '@/lib/storage/integrity';
@@ -56,6 +57,7 @@ export function ExportJournalModal({
 }: ExportJournalModalProps) {
   const { theme } = useTheme();
   const { t } = useI18n();
+  const { touchActivity } = useJournalKeys();
 
   const [encrypted, setEncrypted] = useState(journal.secure);
   const [exporting, setExporting] = useState(false);
@@ -63,6 +65,7 @@ export function ExportJournalModal({
   const [error, setError] = useState<string | null>(null);
 
   async function handleExport() {
+    touchActivity();
     setExporting(true);
     setError(null);
     await new Promise((r) => setTimeout(r, 100));
@@ -72,7 +75,10 @@ export function ExportJournalModal({
       const store = await getLocalStore();
       const fullJournal = await store.getJournal(journal.id, derivedKey ?? undefined);
       if (!fullJournal) throw new Error(t.backup.exportError);
-      await exportJournal(fullJournal, encrypted, derivedKey ?? undefined, setProgress);
+      await exportJournal(fullJournal, encrypted, derivedKey ?? undefined, (p) => {
+        touchActivity();
+        setProgress(p);
+      });
       handleClose();
     } catch (err) {
       console.error('[Canto] Export failed:', err);

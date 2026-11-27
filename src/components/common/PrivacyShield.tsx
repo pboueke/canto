@@ -55,6 +55,7 @@ export function PrivacyShield({ variant = 'overlay' }: PrivacyShieldProps) {
   }
 
   const dismiss = () => {
+    if (overlay.locking) return;
     dismissLockScreen();
     // Unmount every journal and page screen instead of only swapping the top
     // route, so no decrypted screen state survives below the home screen.
@@ -79,7 +80,11 @@ export function PrivacyShield({ variant = 'overlay' }: PrivacyShieldProps) {
         </Text>
         <Pressable
           onPress={dismiss}
-          style={[styles.button, { backgroundColor: theme.colors.primary }]}
+          disabled={!!overlay.locking}
+          style={[
+            styles.button,
+            { backgroundColor: theme.colors.primary, opacity: overlay.locking ? 0.5 : 1 },
+          ]}
           accessibilityRole="button"
         >
           <Text style={[styles.buttonText, { fontFamily: theme.fonts.bold }]}>

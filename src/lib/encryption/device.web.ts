@@ -11,7 +11,16 @@ function bytesToHex(bytes: Uint8Array): string {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+const HEX_64_RE = /^[0-9a-fA-F]{64}$/;
+
+function isValidKeyHex(value: string | null): value is string {
+  return typeof value === 'string' && HEX_64_RE.test(value);
+}
+
 function hexToBytes(hex: string): Uint8Array {
+  if (hex.length === 0 || hex.length % 2 !== 0 || !/^[0-9a-fA-F]+$/.test(hex)) {
+    throw new Error('Invalid hex-encoded device key');
+  }
   const bytes = new Uint8Array(hex.length / 2);
   for (let i = 0; i < hex.length; i += 2) {
     bytes[i / 2] = parseInt(hex.substring(i, i + 2), 16);
@@ -36,7 +45,10 @@ async function getOrCreateDeviceKey(): Promise<Uint8Array> {
   if (!keyCreationPromise) {
     keyCreationPromise = (async () => {
       const existing = localStorage.getItem(DEVICE_KEY_ALIAS);
-      if (existing) {
+      if (existing !== null) {
+        if (!isValidKeyHex(existing)) {
+          throw new Error('Stored device encryption key is malformed');
+        }
         return hexToBytes(existing);
       }
 
@@ -58,7 +70,7 @@ async function getOrCreateDeviceKey(): Promise<Uint8Array> {
  * new-library signal or overwritten by a freshly generated key.
  */
 export async function hasDeviceKey(): Promise<boolean> {
-  return localStorage.getItem(DEVICE_KEY_ALIAS) !== null;
+  return isValidKeyHex(localStorage.getItem(DEVICE_KEY_ALIAS));
 }
 
 /**
@@ -67,13 +79,16 @@ export async function hasDeviceKey(): Promise<boolean> {
  * so the current key can be absent while the previous key is still durable.
  */
 export async function hasPendingPreviousDeviceKey(): Promise<boolean> {
-  return localStorage.getItem(PREVIOUS_DEVICE_KEY_ALIAS) !== null;
+  return isValidKeyHex(localStorage.getItem(PREVIOUS_DEVICE_KEY_ALIAS));
 }
 
 /** Generate a new device key without persisting it. Call commitKeyRotation() after re-encryption succeeds. */
 export async function prepareKeyRotation(): Promise<{ oldKey: Uint8Array; newKey: Uint8Array }> {
   const existingHex = localStorage.getItem(DEVICE_KEY_ALIAS);
-  const oldKey = existingHex ? hexToBytes(existingHex) : getRandomBytes(32);
+  if (!isValidKeyHex(existingHex)) {
+    throw new Error('Cannot rotate device key: existing device key is missing or invalid');
+  }
+  const oldKey = hexToBytes(existingHex);
   const newKey = getRandomBytes(32);
   return { oldKey, newKey };
 }
@@ -88,7 +103,7 @@ export async function beginKeyRotation(oldKey: Uint8Array, newKey: Uint8Array): 
 /** Restore the old key when data staging did not reach its durable commit point. */
 export async function abortKeyRotation(): Promise<void> {
   const previous = localStorage.getItem(PREVIOUS_DEVICE_KEY_ALIAS);
-  if (previous) localStorage.setItem(DEVICE_KEY_ALIAS, previous);
+  if (isValidKeyHex(previous)) localStorage.setItem(DEVICE_KEY_ALIAS, previous);
   localStorage.removeItem(PREVIOUS_DEVICE_KEY_ALIAS);
   keyCreationPromise = null;
 }
@@ -100,7 +115,7 @@ export async function abortKeyRotation(): Promise<void> {
  */
 export async function recoverKeyRotation(completed: boolean): Promise<void> {
   const previous = localStorage.getItem(PREVIOUS_DEVICE_KEY_ALIAS);
-  if (!previous) return;
+  if (!isValidKeyHex(previous)) return;
   if (completed) {
     await finalizeCompletedKeyRotation();
   } else {
@@ -151,8 +166,13 @@ export function createDeviceEncryption(): EncryptionProvider {
         return await aesGcmDecrypt(ciphertext, key);
       } catch (error) {
         const previous = localStorage.getItem(PREVIOUS_DEVICE_KEY_ALIAS);
-        if (!previous) throw error;
-        return await aesGcmDecrypt(ciphertext, hexToBytes(previous));
+        if (!isValidKeyHex(previous)) throw error;
+        const previousKey = hexToBytes(previous);
+        try {
+          return await aesGcmDecrypt(ciphertext, previousKey);
+        } finally {
+          releaseAndZeroAesKey(previousKey);
+        }
       }
     },
 

@@ -8,7 +8,7 @@ import {
 } from './engine';
 import type { LocalStore } from '@/lib/storage/types';
 import type { RemoteStore, SyncErrorCode, SyncResult, SyncRunOutcome } from './types';
-import { deriveKey, DEFAULT_KDF_ITERATIONS } from '@/lib/encryption/password';
+import { deriveKey, LEGACY_KDF_ITERATIONS } from '@/lib/encryption/password';
 import { base64ToUint8, releaseAndZeroAesKey } from '@/lib/encryption/utils';
 import { assertUsableDerivedKey } from '@/lib/storage/integrity';
 import { RendererWorkLedger } from './renderer-work-ledger';
@@ -227,7 +227,7 @@ export class SyncManager {
           ownedSyncKey = await deriveKey(
             '',
             saltBytes,
-            journal.kdfIterations ?? DEFAULT_KDF_ITERATIONS,
+            journal.kdfIterations ?? LEGACY_KDF_ITERATIONS,
           );
         } else {
           throw new Error(`[Sync] Journal ${journalId} has no salt — cannot derive sync key`);

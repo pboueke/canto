@@ -24,6 +24,7 @@ import {
 } from '@/lib/devTools';
 import type { Journal, Page } from 'canto-data';
 import { webModalContent } from '@/styles/web';
+import { PrivacyShield } from '@/components/common/PrivacyShield';
 
 interface DevMenuProps {
   visible: boolean;
@@ -330,14 +331,9 @@ export function DevMenu({ visible, onClose }: DevMenuProps) {
           </Pressable>
         </View>
 
-        {/* Journal Picker */}
-        <Modal
-          visible={showJournalPicker}
-          transparent
-          animationType="fade"
-          onRequestClose={() => setShowJournalPicker(false)}
-        >
-          <View style={styles.overlay}>
+        {/* Journal Picker (inline overlay — avoids nested Modal on iOS) */}
+        {showJournalPicker && (
+          <View style={[StyleSheet.absoluteFill, styles.overlay]}>
             <View
               style={[
                 styles.pickerContent,
@@ -390,16 +386,11 @@ export function DevMenu({ visible, onClose }: DevMenuProps) {
               </Pressable>
             </View>
           </View>
-        </Modal>
+        )}
 
-        {/* Page Picker */}
-        <Modal
-          visible={showPagePicker}
-          transparent
-          animationType="fade"
-          onRequestClose={() => setShowPagePicker(false)}
-        >
-          <View style={styles.overlay}>
+        {/* Page Picker (inline overlay — avoids nested Modal on iOS) */}
+        {showPagePicker && (
+          <View style={[StyleSheet.absoluteFill, styles.overlay]}>
             <View
               style={[
                 styles.pickerContent,
@@ -452,8 +443,9 @@ export function DevMenu({ visible, onClose }: DevMenuProps) {
               </Pressable>
             </View>
           </View>
-        </Modal>
+        )}
       </View>
+      <PrivacyShield />
     </Modal>
   );
 }

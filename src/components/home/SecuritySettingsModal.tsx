@@ -21,6 +21,7 @@ import { getBlockScreenshots, setBlockScreenshots } from '@/lib/privacy';
 import { confirmDestructive, notify } from '@/lib/dialogs';
 import type { Dictionary } from '@/i18n/dictionaries';
 import { webModalContent } from '@/styles/web';
+import { PrivacyShield } from '@/components/common/PrivacyShield';
 
 const AUTO_LOCK_KEY = 'canto_auto_lock_timeout';
 
@@ -270,6 +271,7 @@ export function SecuritySettingsModal({ visible, onClose }: SecuritySettingsModa
           )}
         </View>
       </View>
+      <PrivacyShield />
     </Modal>
   );
 }

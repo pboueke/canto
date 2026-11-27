@@ -8,6 +8,7 @@ import { useI18n } from '@/hooks/useI18n';
 import { useJournalOverview, useCreatePage, listDrafts } from '@/hooks/useStorage';
 import { useJournalKeys } from '@/contexts/JournalKeyContext';
 import { useKeyLease } from '@/hooks/useKeyLease';
+import { useBiometricGate } from '@/hooks/useBiometricGate';
 import { useFilter } from '@/hooks/useFilter';
 import { JournalHeader } from '@/components/journal/JournalHeader';
 import { PageListItem } from '@/components/journal/PageListItem';
@@ -61,6 +62,11 @@ export default function JournalScreen() {
     refresh,
   } = useJournalOverview(id, derivedKey);
   const journal = overview?.metadata ?? null;
+  const { biometricPending } = useBiometricGate({
+    journalId: id,
+    biometric: journal?.biometric,
+    secure: journal?.secure,
+  });
   // An integrity state after a verified unlock is shown in place, never
   // mistaken for a missing journal (which would bounce back home).
   const storageError = overviewError instanceof StorageIntegrityError ? overviewError : null;
@@ -260,7 +266,7 @@ export default function JournalScreen() {
     [theme, setThemeName, isDark],
   );
 
-  if (revoked && locked) {
+  if ((revoked && locked) || biometricPending) {
     return (
       <ThemeContext.Provider value={themeContextValue}>
         <LockedPlaceholder />

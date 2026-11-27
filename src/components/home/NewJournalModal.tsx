@@ -23,7 +23,7 @@ import { ThemePickerModal } from '@/components/home/ThemePickerModal';
 import { isBiometricAvailable } from '@/lib/biometric';
 import { DEFAULT_KDF_ITERATIONS, LEGACY_KDF_ITERATIONS } from '@/lib/encryption/password';
 import { deriveKey } from '@/lib/encryption/password';
-import { aesGcmDecrypt, base64ToUint8 } from '@/lib/encryption/utils';
+import { aesGcmDecrypt, base64ToUint8, releaseAndZeroAesKey } from '@/lib/encryption/utils';
 import { type ThemeName, themes } from '@/styles/themes';
 import { webModalContent } from '@/styles/web';
 import { inspectBackup, importJournal, hasNameConflict, resolveNameConflict } from '@/lib/backup';
@@ -273,6 +273,7 @@ export function NewJournalModal({
 
   async function executeCloudImport(remote: RemoteJournalMeta, password: string) {
     let incompleteJournalId: string | null = null;
+    let syncKey: Uint8Array | undefined;
     setCloudImportPhase('preparing');
     setImportProgress(null);
     // PBKDF2 can be expensive on Android. Paint the loading state before key
@@ -287,8 +288,9 @@ export function NewJournalModal({
       // Derive sync key from salt
       if (!remote.salt) throw new Error('Journal has no salt — cannot decrypt');
       const saltBytes = base64ToUint8(remote.salt);
-      const iterations = remote.kdfIterations ?? DEFAULT_KDF_ITERATIONS;
-      const syncKey = await deriveKey(password, saltBytes, iterations);
+      const iterations = remote.kdfIterations ?? LEGACY_KDF_ITERATIONS;
+      syncKey = await deriveKey(password, saltBytes, iterations);
+      const activeSyncKey = syncKey;
 
       // Download and decrypt journal metadata
       const encryptedMetaCandidates = store.downloadJournalMetaCandidates
@@ -347,13 +349,13 @@ export function NewJournalModal({
         if (!encryptedPage) {
           throw new Error('Not found on remote');
         }
-        const pageJson = await aesGcmDecrypt(encryptedPage, syncKey);
+        const pageJson = await aesGcmDecrypt(encryptedPage, activeSyncKey);
         const page = safeJsonParse<Page>(pageJson, `page:${pageId}`);
 
         const attachmentWarnings = await downloadCloudPageAttachments({
           journalId: remote.id,
           page,
-          syncKey,
+          syncKey: activeSyncKey,
           localStore,
           remoteStore: store,
         });
@@ -475,6 +477,7 @@ export function NewJournalModal({
       console.error('[Canto] Cloud import failed:', err);
       setImportError(formatImportError(err));
     } finally {
+      if (syncKey) releaseAndZeroAesKey(syncKey);
       setCloudImportPhase('idle');
       setImportProgress(null);
     }
@@ -579,8 +582,8 @@ export function NewJournalModal({
     setImporting(true);
     await new Promise((r) => setTimeout(r, 100));
 
+    let key: Uint8Array | undefined;
     try {
-      let key: Uint8Array | undefined;
       if (importSalt) {
         const saltBytes = base64ToUint8(importSalt);
         const iterations = importKdfIterations ?? LEGACY_KDF_ITERATIONS;
@@ -592,8 +595,7 @@ export function NewJournalModal({
         setImportNewTitle(resolveNameConflict(importOriginalTitle, existingTitles));
         setImportRenameNeeded(true);
         setImporting(false);
-        // Store the key temporarily for use after rename
-        // We pass it through the final import call
+        // Key will be re-derived after rename; zero this temporary copy in finally.
         return;
       }
 
@@ -602,6 +604,8 @@ export function NewJournalModal({
       console.error('[Canto] Import failed:', err);
       setImportError(formatImportError(err));
       setImporting(false);
+    } finally {
+      if (key) releaseAndZeroAesKey(key);
     }
   }
 
@@ -611,8 +615,8 @@ export function NewJournalModal({
     setImportRenameNeeded(false);
     await new Promise((r) => setTimeout(r, 100));
 
+    let key: Uint8Array | undefined;
     try {
-      let key: Uint8Array | undefined;
       if (importSalt && importPassword) {
         const saltBytes = base64ToUint8(importSalt);
         const iterations = importKdfIterations ?? LEGACY_KDF_ITERATIONS;
@@ -624,6 +628,8 @@ export function NewJournalModal({
       console.error('[Canto] Import failed:', err);
       setImportError(formatImportError(err));
       setImporting(false);
+    } finally {
+      if (key) releaseAndZeroAesKey(key);
     }
   }
 
@@ -675,398 +681,669 @@ export function NewJournalModal({
     fileImportAbortRef.current?.abort();
   }
 
+  function handleModalRequestClose() {
+    if (showPasswordExplain) {
+      setShowPasswordExplain(false);
+      return;
+    }
+    if (importNeedsPassword) {
+      setImportNeedsPassword(false);
+      setPendingCloudRemote(null);
+      resetImportState();
+      return;
+    }
+    if (importRenameNeeded) {
+      setImportRenameNeeded(false);
+      resetImportState();
+      return;
+    }
+    if (showCloudImport) {
+      setShowCloudImport(false);
+      return;
+    }
+    handleClose();
+  }
+
   return (
-    <Modal
-      visible={visible}
-      transparent={isWeb}
-      animationType={isWeb ? 'fade' : 'slide'}
-      onRequestClose={handleClose}
-    >
-      <View style={isWeb ? styles.overlayWeb : styles.overlayNative}>
-        <View
-          style={[
-            isWeb ? styles.containerWeb : styles.containerNative,
-            isWeb ? webModalContent : null,
-            isWeb
-              ? {
-                  backgroundColor: theme.colors.foreground,
-                  borderColor: theme.colors.border,
-                  borderWidth: theme.borderWidth,
-                }
-              : { backgroundColor: theme.colors.background },
-          ]}
-        >
-          {/* Header */}
+    <>
+      <Modal
+        visible={visible}
+        transparent={isWeb}
+        animationType={isWeb ? 'fade' : 'slide'}
+        onRequestClose={handleModalRequestClose}
+      >
+        <View style={isWeb ? styles.overlayWeb : styles.overlayNative}>
           <View
             style={[
-              styles.header,
-              {
-                borderBottomColor: theme.colors.border,
-                paddingTop: isWeb ? 12 : insets.top + 12,
-              },
+              isWeb ? styles.containerWeb : styles.containerNative,
+              isWeb ? webModalContent : null,
+              isWeb
+                ? {
+                    backgroundColor: theme.colors.foreground,
+                    borderColor: theme.colors.border,
+                    borderWidth: theme.borderWidth,
+                  }
+                : { backgroundColor: theme.colors.background },
             ]}
           >
-            <Pressable onPress={handleClose} style={styles.backBtn}>
-              <Feather name="x" size={22} color={theme.colors.text} />
-            </Pressable>
-            <Text
+            {/* Header */}
+            <View
               style={[
-                styles.headerTitle,
-                { color: theme.colors.text, fontFamily: theme.fonts.bold },
+                styles.header,
+                {
+                  borderBottomColor: theme.colors.border,
+                  paddingTop: isWeb ? 12 : insets.top + 12,
+                },
               ]}
             >
-              {t.home.newJournal}
-            </Text>
-            <View style={{ width: 30 }} />
-          </View>
-
-          {isImportBusy ? (
-            <View style={styles.busyContainer}>
-              <ActivityIndicator size="large" color={theme.colors.primary} />
+              <Pressable onPress={handleClose} style={styles.backBtn}>
+                <Feather name="x" size={22} color={theme.colors.text} />
+              </Pressable>
               <Text
                 style={[
-                  styles.busyText,
-                  { color: theme.colors.textSecondary, fontFamily: theme.fonts.regular },
+                  styles.headerTitle,
+                  { color: theme.colors.text, fontFamily: theme.fonts.bold },
                 ]}
               >
-                {cloudLoading
-                  ? t.common.loading
-                  : cloudImportPhase === 'preparing'
-                    ? t.sync.preparingImport
-                    : importing || cloudImportPhase === 'downloading'
-                      ? t.backup.importing
-                      : t.common.loading}
+                {t.home.newJournal}
               </Text>
-              {importProgress && importProgress.total > 0 && cloudImportPhase !== 'preparing' && (
-                <>
-                  <View style={[styles.progressTrack, { backgroundColor: theme.colors.border }]}>
-                    <View
-                      style={[
-                        styles.progressFill,
-                        {
-                          backgroundColor: theme.colors.primary,
-                          width: `${Math.round((importProgress.current / importProgress.total) * 100)}%`,
-                        },
-                      ]}
-                    />
-                  </View>
-                  <Text
-                    style={[
-                      styles.progressText,
-                      { color: theme.colors.textSecondary, fontFamily: theme.fonts.regular },
-                    ]}
-                  >
-                    {importProgress.current} / {importProgress.total}
-                  </Text>
-                </>
-              )}
-              {importing && canCancelFileImport && (
-                <Pressable
-                  onPress={cancelFileImport}
-                  style={[styles.cancelImport, { borderColor: theme.colors.border }]}
-                >
-                  <Text
-                    style={[
-                      styles.cancelImportText,
-                      { color: theme.colors.text, fontFamily: theme.fonts.regular },
-                    ]}
-                  >
-                    {t.common.cancel}
-                  </Text>
-                </Pressable>
-              )}
+              <View style={{ width: 30 }} />
             </View>
-          ) : (
-            <View style={{ flex: 1 }}>
-              <ScrollView
-                style={styles.body}
-                contentContainerStyle={styles.bodyContent}
-                showsVerticalScrollIndicator={false}
-              >
-                <TextInput
-                  style={[
-                    styles.input,
-                    {
-                      color: theme.colors.text,
-                      borderColor: theme.colors.border,
-                      borderWidth: theme.borderWidth || 1,
-                      backgroundColor: theme.colors.surface,
-                      fontFamily: theme.fonts.regular,
-                    },
-                  ]}
-                  placeholder={t.home.journalName}
-                  placeholderTextColor={theme.colors.textSecondary}
-                  value={title}
-                  onChangeText={setTitle}
-                  autoFocus
-                />
 
-                {/* Icon picker */}
+            {isImportBusy ? (
+              <View style={styles.busyContainer}>
+                <ActivityIndicator size="large" color={theme.colors.primary} />
                 <Text
                   style={[
-                    styles.sectionLabel,
-                    { color: theme.colors.textSecondary, fontFamily: theme.fonts.bold },
+                    styles.busyText,
+                    { color: theme.colors.textSecondary, fontFamily: theme.fonts.regular },
                   ]}
                 >
-                  {t.home.selectIcon}
+                  {cloudLoading
+                    ? t.common.loading
+                    : cloudImportPhase === 'preparing'
+                      ? t.sync.preparingImport
+                      : importing || cloudImportPhase === 'downloading'
+                        ? t.backup.importing
+                        : t.common.loading}
                 </Text>
-                <View
-                  style={[
-                    styles.card,
-                    { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
-                  ]}
-                >
-                  <IconPicker selected={icon} onSelect={setIcon} />
-                </View>
-
-                {/* Theme */}
-                <Text
-                  style={[
-                    styles.sectionLabel,
-                    { color: theme.colors.textSecondary, fontFamily: theme.fonts.bold },
-                  ]}
-                >
-                  {t.journalSettings.themeOverride}
-                </Text>
-                <Pressable
-                  style={[
-                    styles.themeRow,
-                    { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
-                  ]}
-                  onPress={() => setShowThemePicker(true)}
-                >
-                  <Text
-                    style={[
-                      styles.themeLabel,
-                      { color: theme.colors.text, fontFamily: theme.fonts.regular },
-                    ]}
+                {importProgress && importProgress.total > 0 && cloudImportPhase !== 'preparing' && (
+                  <>
+                    <View style={[styles.progressTrack, { backgroundColor: theme.colors.border }]}>
+                      <View
+                        style={[
+                          styles.progressFill,
+                          {
+                            backgroundColor: theme.colors.primary,
+                            width: `${Math.round((importProgress.current / importProgress.total) * 100)}%`,
+                          },
+                        ]}
+                      />
+                    </View>
+                    <Text
+                      style={[
+                        styles.progressText,
+                        { color: theme.colors.textSecondary, fontFamily: theme.fonts.regular },
+                      ]}
+                    >
+                      {importProgress.current} / {importProgress.total}
+                    </Text>
+                  </>
+                )}
+                {importing && canCancelFileImport && (
+                  <Pressable
+                    onPress={cancelFileImport}
+                    style={[styles.cancelImport, { borderColor: theme.colors.border }]}
                   >
-                    {themeOverride && themeOverride in themes
-                      ? (THEME_DISPLAY_NAMES[themeOverride] ?? themeOverride)
-                      : t.journalSettings.useGlobalTheme}
-                  </Text>
-                  <Feather name="chevron-right" size={18} color={theme.colors.textSecondary} />
-                </Pressable>
+                    <Text
+                      style={[
+                        styles.cancelImportText,
+                        { color: theme.colors.text, fontFamily: theme.fonts.regular },
+                      ]}
+                    >
+                      {t.common.cancel}
+                    </Text>
+                  </Pressable>
+                )}
+              </View>
+            ) : (
+              <View style={{ flex: 1 }}>
+                <ScrollView
+                  style={styles.body}
+                  contentContainerStyle={styles.bodyContent}
+                  showsVerticalScrollIndicator={false}
+                >
+                  <TextInput
+                    style={[
+                      styles.input,
+                      {
+                        color: theme.colors.text,
+                        borderColor: theme.colors.border,
+                        borderWidth: theme.borderWidth || 1,
+                        backgroundColor: theme.colors.surface,
+                        fontFamily: theme.fonts.regular,
+                      },
+                    ]}
+                    placeholder={t.home.journalName}
+                    placeholderTextColor={theme.colors.textSecondary}
+                    value={title}
+                    onChangeText={setTitle}
+                    autoFocus
+                  />
 
-                {/* Password */}
-                <View style={styles.passwordLabelRow}>
+                  {/* Icon picker */}
                   <Text
                     style={[
                       styles.sectionLabel,
-                      {
-                        color: theme.colors.textSecondary,
-                        fontFamily: theme.fonts.bold,
-                        margin: 0,
-                      },
+                      { color: theme.colors.textSecondary, fontFamily: theme.fonts.bold },
                     ]}
                   >
-                    {t.home.passwordOptional}
+                    {t.home.selectIcon}
+                  </Text>
+                  <View
+                    style={[
+                      styles.card,
+                      { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
+                    ]}
+                  >
+                    <IconPicker selected={icon} onSelect={setIcon} />
+                  </View>
+
+                  {/* Theme */}
+                  <Text
+                    style={[
+                      styles.sectionLabel,
+                      { color: theme.colors.textSecondary, fontFamily: theme.fonts.bold },
+                    ]}
+                  >
+                    {t.journalSettings.themeOverride}
                   </Text>
                   <Pressable
-                    style={[styles.helpButton, { backgroundColor: theme.colors.primary }]}
-                    onPress={() => setShowPasswordExplain(true)}
-                    hitSlop={8}
+                    style={[
+                      styles.themeRow,
+                      { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
+                    ]}
+                    onPress={() => setShowThemePicker(true)}
                   >
-                    <Feather name="help-circle" size={14} color={theme.colors.foreground} />
-                  </Pressable>
-                </View>
-                <TextInput
-                  style={[
-                    styles.input,
-                    {
-                      color: theme.colors.text,
-                      borderColor: theme.colors.border,
-                      borderWidth: theme.borderWidth || 1,
-                      backgroundColor: theme.colors.surface,
-                      fontFamily: theme.fonts.regular,
-                    },
-                  ]}
-                  placeholder={t.home.password}
-                  placeholderTextColor={theme.colors.textSecondary}
-                  value={password}
-                  onChangeText={setPassword}
-                  secureTextEntry
-                />
-
-                <PasswordStrengthMeter password={password} />
-
-                {password.length > 0 && (
-                  <>
-                    <TextInput
+                    <Text
                       style={[
-                        styles.input,
+                        styles.themeLabel,
+                        { color: theme.colors.text, fontFamily: theme.fonts.regular },
+                      ]}
+                    >
+                      {themeOverride && themeOverride in themes
+                        ? (THEME_DISPLAY_NAMES[themeOverride] ?? themeOverride)
+                        : t.journalSettings.useGlobalTheme}
+                    </Text>
+                    <Feather name="chevron-right" size={18} color={theme.colors.textSecondary} />
+                  </Pressable>
+
+                  {/* Password */}
+                  <View style={styles.passwordLabelRow}>
+                    <Text
+                      style={[
+                        styles.sectionLabel,
                         {
-                          color: theme.colors.text,
-                          borderColor: !passwordsMatch ? theme.colors.error : theme.colors.border,
-                          borderWidth: theme.borderWidth || 1,
-                          backgroundColor: theme.colors.surface,
-                          fontFamily: theme.fonts.regular,
+                          color: theme.colors.textSecondary,
+                          fontFamily: theme.fonts.bold,
+                          margin: 0,
                         },
                       ]}
-                      placeholder={t.home.confirmPassword}
-                      placeholderTextColor={theme.colors.textSecondary}
-                      value={confirmPassword}
-                      onChangeText={setConfirmPassword}
-                      secureTextEntry
-                    />
-                    {!passwordsMatch && confirmPassword.length > 0 && (
-                      <Text style={[styles.errorText, { color: theme.colors.error }]}>
-                        {t.home.passwordMismatch}
-                      </Text>
-                    )}
-                  </>
-                )}
-
-                {password.length > 0 && (
-                  <KdfIterationPicker value={kdfIterations} onChange={setKdfIterations} />
-                )}
-
-                {password.length > 0 && (
-                  <View style={styles.warningRow}>
-                    <Feather name="alert-triangle" size={14} color={theme.colors.error} />
-                    <Text
-                      style={[
-                        styles.warningText,
-                        { color: theme.colors.error, fontFamily: theme.fonts.regular },
-                      ]}
                     >
-                      {t.home.passwordWarning}
+                      {t.home.passwordOptional}
                     </Text>
-                  </View>
-                )}
-
-                {biometricSupported && (
-                  <View style={styles.biometricRow}>
-                    <Feather name="smartphone" size={16} color={theme.colors.text} />
-                    <Text
-                      style={[
-                        styles.biometricLabel,
-                        { color: theme.colors.text, fontFamily: theme.fonts.regular },
-                      ]}
+                    <Pressable
+                      style={[styles.helpButton, { backgroundColor: theme.colors.primary }]}
+                      onPress={() => setShowPasswordExplain(true)}
+                      hitSlop={8}
                     >
-                      {t.home.biometricLock}
-                    </Text>
-                    <Switch
-                      value={biometric}
-                      onValueChange={setBiometric}
-                      trackColor={{ false: theme.colors.border, true: theme.colors.primary }}
-                    />
+                      <Feather name="help-circle" size={14} color={theme.colors.foreground} />
+                    </Pressable>
                   </View>
-                )}
-
-                {error ? (
-                  <View style={[styles.errorBox, { borderColor: theme.colors.error }]}>
-                    <Feather name="alert-circle" size={14} color={theme.colors.error} />
-                    <Text
-                      style={[
-                        styles.errorBoxText,
-                        { color: theme.colors.text, fontFamily: theme.fonts.regular },
-                      ]}
-                    >
-                      {error}
-                    </Text>
-                  </View>
-                ) : null}
-
-                {/* Import from backup */}
-                <View style={styles.dividerRow}>
-                  <View style={[styles.dividerLine, { backgroundColor: theme.colors.border }]} />
-                  <Text
+                  <TextInput
                     style={[
-                      styles.dividerText,
-                      { color: theme.colors.textSecondary, fontFamily: theme.fonts.regular },
-                    ]}
-                  >
-                    {t.backup.or}
-                  </Text>
-                  <View style={[styles.dividerLine, { backgroundColor: theme.colors.border }]} />
-                </View>
-
-                <Pressable
-                  onPress={handleImport}
-                  style={[
-                    styles.importButton,
-                    { borderColor: theme.colors.border, backgroundColor: theme.colors.surface },
-                  ]}
-                >
-                  <Feather name="upload" size={18} color={theme.colors.primary} />
-                  <Text
-                    style={[
-                      styles.importText,
-                      { color: theme.colors.primary, fontFamily: theme.fonts.regular },
-                    ]}
-                  >
-                    {t.backup.importFromBackup}
-                  </Text>
-                </Pressable>
-
-                {isSignedIn && (
-                  <Pressable
-                    onPress={handleCloudImport}
-                    disabled={cloudLoading}
-                    style={[
-                      styles.importButton,
+                      styles.input,
                       {
+                        color: theme.colors.text,
                         borderColor: theme.colors.border,
+                        borderWidth: theme.borderWidth || 1,
                         backgroundColor: theme.colors.surface,
-                        opacity: cloudLoading ? 0.5 : 1,
+                        fontFamily: theme.fonts.regular,
                       },
                     ]}
+                    placeholder={t.home.password}
+                    placeholderTextColor={theme.colors.textSecondary}
+                    value={password}
+                    onChangeText={setPassword}
+                    secureTextEntry
+                  />
+
+                  <PasswordStrengthMeter password={password} />
+
+                  {password.length > 0 && (
+                    <>
+                      <TextInput
+                        style={[
+                          styles.input,
+                          {
+                            color: theme.colors.text,
+                            borderColor: !passwordsMatch ? theme.colors.error : theme.colors.border,
+                            borderWidth: theme.borderWidth || 1,
+                            backgroundColor: theme.colors.surface,
+                            fontFamily: theme.fonts.regular,
+                          },
+                        ]}
+                        placeholder={t.home.confirmPassword}
+                        placeholderTextColor={theme.colors.textSecondary}
+                        value={confirmPassword}
+                        onChangeText={setConfirmPassword}
+                        secureTextEntry
+                      />
+                      {!passwordsMatch && confirmPassword.length > 0 && (
+                        <Text style={[styles.errorText, { color: theme.colors.error }]}>
+                          {t.home.passwordMismatch}
+                        </Text>
+                      )}
+                    </>
+                  )}
+
+                  {password.length > 0 && (
+                    <KdfIterationPicker value={kdfIterations} onChange={setKdfIterations} />
+                  )}
+
+                  {password.length > 0 && (
+                    <View style={styles.warningRow}>
+                      <Feather name="alert-triangle" size={14} color={theme.colors.error} />
+                      <Text
+                        style={[
+                          styles.warningText,
+                          { color: theme.colors.error, fontFamily: theme.fonts.regular },
+                        ]}
+                      >
+                        {t.home.passwordWarning}
+                      </Text>
+                    </View>
+                  )}
+
+                  {biometricSupported && (
+                    <View style={styles.biometricRow}>
+                      <Feather name="smartphone" size={16} color={theme.colors.text} />
+                      <Text
+                        style={[
+                          styles.biometricLabel,
+                          { color: theme.colors.text, fontFamily: theme.fonts.regular },
+                        ]}
+                      >
+                        {t.home.biometricLock}
+                      </Text>
+                      <Switch
+                        value={biometric}
+                        onValueChange={setBiometric}
+                        trackColor={{ false: theme.colors.border, true: theme.colors.primary }}
+                      />
+                    </View>
+                  )}
+
+                  {error ? (
+                    <View style={[styles.errorBox, { borderColor: theme.colors.error }]}>
+                      <Feather name="alert-circle" size={14} color={theme.colors.error} />
+                      <Text
+                        style={[
+                          styles.errorBoxText,
+                          { color: theme.colors.text, fontFamily: theme.fonts.regular },
+                        ]}
+                      >
+                        {error}
+                      </Text>
+                    </View>
+                  ) : null}
+
+                  {/* Import from backup */}
+                  <View style={styles.dividerRow}>
+                    <View style={[styles.dividerLine, { backgroundColor: theme.colors.border }]} />
+                    <Text
+                      style={[
+                        styles.dividerText,
+                        { color: theme.colors.textSecondary, fontFamily: theme.fonts.regular },
+                      ]}
+                    >
+                      {t.backup.or}
+                    </Text>
+                    <View style={[styles.dividerLine, { backgroundColor: theme.colors.border }]} />
+                  </View>
+
+                  <Pressable
+                    onPress={handleImport}
+                    style={[
+                      styles.importButton,
+                      { borderColor: theme.colors.border, backgroundColor: theme.colors.surface },
+                    ]}
                   >
-                    <Feather name="cloud" size={18} color={theme.colors.primary} />
+                    <Feather name="upload" size={18} color={theme.colors.primary} />
                     <Text
                       style={[
                         styles.importText,
                         { color: theme.colors.primary, fontFamily: theme.fonts.regular },
                       ]}
                     >
-                      {t.sync.importFromCloud}
+                      {t.backup.importFromBackup}
                     </Text>
                   </Pressable>
-                )}
 
-                {cloudError ? (
-                  <View style={[styles.errorBox, { borderColor: theme.colors.error }]}>
-                    <Feather name="alert-circle" size={14} color={theme.colors.error} />
+                  {isSignedIn && (
+                    <Pressable
+                      onPress={handleCloudImport}
+                      disabled={cloudLoading}
+                      style={[
+                        styles.importButton,
+                        {
+                          borderColor: theme.colors.border,
+                          backgroundColor: theme.colors.surface,
+                          opacity: cloudLoading ? 0.5 : 1,
+                        },
+                      ]}
+                    >
+                      <Feather name="cloud" size={18} color={theme.colors.primary} />
+                      <Text
+                        style={[
+                          styles.importText,
+                          { color: theme.colors.primary, fontFamily: theme.fonts.regular },
+                        ]}
+                      >
+                        {t.sync.importFromCloud}
+                      </Text>
+                    </Pressable>
+                  )}
+
+                  {cloudError ? (
+                    <View style={[styles.errorBox, { borderColor: theme.colors.error }]}>
+                      <Feather name="alert-circle" size={14} color={theme.colors.error} />
+                      <Text
+                        style={[
+                          styles.errorBoxText,
+                          { color: theme.colors.text, fontFamily: theme.fonts.regular },
+                        ]}
+                      >
+                        {cloudError}
+                      </Text>
+                    </View>
+                  ) : null}
+
+                  {importError ? (
+                    <View style={[styles.errorBox, { borderColor: theme.colors.error }]}>
+                      <Feather name="alert-circle" size={14} color={theme.colors.error} />
+                      <Text
+                        style={[
+                          styles.errorBoxText,
+                          { color: theme.colors.text, fontFamily: theme.fonts.regular },
+                        ]}
+                      >
+                        {importError}
+                      </Text>
+                    </View>
+                  ) : null}
+
+                  <View style={{ height: 20 }} />
+                </ScrollView>
+
+                <View
+                  style={[
+                    styles.footer,
+                    {
+                      borderTopColor: theme.colors.border,
+                      paddingBottom: isWeb ? 12 : insets.bottom + 12,
+                    },
+                  ]}
+                >
+                  <Pressable
+                    onPress={handleClose}
+                    style={[styles.button, { backgroundColor: theme.colors.highlight }]}
+                  >
                     <Text
                       style={[
-                        styles.errorBoxText,
+                        styles.buttonText,
                         { color: theme.colors.text, fontFamily: theme.fonts.regular },
                       ]}
                     >
-                      {cloudError}
+                      {t.common.cancel}
                     </Text>
-                  </View>
-                ) : null}
-
-                {importError ? (
-                  <View style={[styles.errorBox, { borderColor: theme.colors.error }]}>
-                    <Feather name="alert-circle" size={14} color={theme.colors.error} />
+                  </Pressable>
+                  <Pressable
+                    onPress={handleCreate}
+                    disabled={!canCreate}
+                    style={[
+                      styles.button,
+                      {
+                        backgroundColor: canCreate ? theme.colors.primary : theme.colors.highlight,
+                        opacity: canCreate ? 1 : 0.5,
+                      },
+                    ]}
+                  >
                     <Text
                       style={[
-                        styles.errorBoxText,
-                        { color: theme.colors.text, fontFamily: theme.fonts.regular },
+                        styles.buttonText,
+                        {
+                          color: canCreate ? theme.colors.foreground : theme.colors.textSecondary,
+                          fontFamily: theme.fonts.bold,
+                        },
                       ]}
                     >
-                      {importError}
+                      {t.common.create}
                     </Text>
-                  </View>
-                ) : null}
+                  </Pressable>
+                </View>
+              </View>
+            )}
+          </View>
+        </View>
 
-                <View style={{ height: 20 }} />
-              </ScrollView>
-
-              <View
+        {showPasswordExplain && (
+          <View style={styles.explainOverlay}>
+            <View
+              style={[
+                styles.explainContent,
+                { backgroundColor: theme.colors.background, borderColor: theme.colors.border },
+              ]}
+            >
+              <Text
                 style={[
-                  styles.footer,
+                  styles.explainTitle,
+                  { color: theme.colors.text, fontFamily: theme.fonts.bold },
+                ]}
+              >
+                {t.home.passwordExplainTitle}
+              </Text>
+              <ScrollView style={styles.explainScroll}>
+                <Text
+                  style={[
+                    styles.explainBody,
+                    { color: theme.colors.textSecondary, fontFamily: theme.fonts.regular },
+                  ]}
+                >
+                  {t.home.passwordExplainBody}
+                </Text>
+              </ScrollView>
+              <Pressable
+                style={[styles.explainCloseBtn, { backgroundColor: theme.colors.highlight }]}
+                onPress={() => setShowPasswordExplain(false)}
+              >
+                <Text
+                  style={[
+                    styles.explainCloseBtnText,
+                    { color: theme.colors.text, fontFamily: theme.fonts.regular },
+                  ]}
+                >
+                  {t.common.close}
+                </Text>
+              </Pressable>
+            </View>
+          </View>
+        )}
+
+        {/* Import password prompt */}
+        {importNeedsPassword && (
+          <View style={styles.explainOverlay}>
+            <View
+              style={[
+                styles.explainContent,
+                { backgroundColor: theme.colors.background, borderColor: theme.colors.border },
+              ]}
+            >
+              <Text
+                style={[
+                  styles.explainTitle,
+                  { color: theme.colors.text, fontFamily: theme.fonts.bold },
+                ]}
+              >
+                {t.backup.importFromBackup}
+              </Text>
+              <Text
+                style={[
+                  styles.explainBody,
                   {
-                    borderTopColor: theme.colors.border,
-                    paddingBottom: isWeb ? 12 : insets.bottom + 12,
+                    color: theme.colors.textSecondary,
+                    fontFamily: theme.fonts.regular,
+                    marginBottom: 16,
                   },
                 ]}
               >
+                {t.backup.importPassword}
+              </Text>
+              <TextInput
+                style={[
+                  styles.input,
+                  {
+                    color: theme.colors.text,
+                    borderColor: theme.colors.border,
+                    borderWidth: theme.borderWidth || 1,
+                    backgroundColor: theme.colors.surface,
+                    fontFamily: theme.fonts.regular,
+                  },
+                ]}
+                placeholder={t.home.password}
+                placeholderTextColor={theme.colors.textSecondary}
+                value={importPassword}
+                onChangeText={setImportPassword}
+                secureTextEntry
+                autoFocus
+                onSubmitEditing={handleImportPasswordSubmit}
+              />
+              <View style={styles.footer}>
                 <Pressable
-                  onPress={handleClose}
+                  onPress={() => {
+                    setImportNeedsPassword(false);
+                    setPendingCloudRemote(null);
+                    resetImportState();
+                  }}
+                  style={[styles.button, { backgroundColor: theme.colors.highlight }]}
+                >
+                  <Text
+                    style={[
+                      styles.buttonText,
+                      { color: theme.colors.text, fontFamily: theme.fonts.regular },
+                    ]}
+                  >
+                    {t.common.cancel}
+                  </Text>
+                </Pressable>
+                {importPasswordOptional && (
+                  <Pressable
+                    onPress={handleImportPasswordSkip}
+                    style={[styles.button, { backgroundColor: theme.colors.highlight }]}
+                  >
+                    <Text
+                      style={[
+                        styles.buttonText,
+                        { color: theme.colors.text, fontFamily: theme.fonts.regular },
+                      ]}
+                    >
+                      {t.common.skip}
+                    </Text>
+                  </Pressable>
+                )}
+                <Pressable
+                  onPress={handleImportPasswordSubmit}
+                  disabled={!importPassword}
+                  style={[
+                    styles.button,
+                    {
+                      backgroundColor: importPassword
+                        ? theme.colors.primary
+                        : theme.colors.highlight,
+                      opacity: importPassword ? 1 : 0.5,
+                    },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.buttonText,
+                      {
+                        color: importPassword
+                          ? theme.colors.foreground
+                          : theme.colors.textSecondary,
+                        fontFamily: theme.fonts.bold,
+                      },
+                    ]}
+                  >
+                    {t.common.confirm}
+                  </Text>
+                </Pressable>
+              </View>
+            </View>
+          </View>
+        )}
+
+        {/* Import rename prompt */}
+        {importRenameNeeded && (
+          <View style={styles.explainOverlay}>
+            <View
+              style={[
+                styles.explainContent,
+                { backgroundColor: theme.colors.background, borderColor: theme.colors.border },
+              ]}
+            >
+              <Text
+                style={[
+                  styles.explainTitle,
+                  { color: theme.colors.text, fontFamily: theme.fonts.bold },
+                ]}
+              >
+                {t.backup.importRename}
+              </Text>
+              <Text
+                style={[
+                  styles.explainBody,
+                  {
+                    color: theme.colors.textSecondary,
+                    fontFamily: theme.fonts.regular,
+                    marginBottom: 16,
+                  },
+                ]}
+              >
+                {t.backup.importConflict}
+              </Text>
+              <TextInput
+                style={[
+                  styles.input,
+                  {
+                    color: theme.colors.text,
+                    borderColor: theme.colors.border,
+                    borderWidth: theme.borderWidth || 1,
+                    backgroundColor: theme.colors.surface,
+                    fontFamily: theme.fonts.regular,
+                  },
+                ]}
+                value={importNewTitle}
+                onChangeText={setImportNewTitle}
+                autoFocus
+                onSubmitEditing={handleImportRenameSubmit}
+              />
+              <View style={styles.footer}>
+                <Pressable
+                  onPress={() => {
+                    setImportRenameNeeded(false);
+                    resetImportState();
+                  }}
                   style={[styles.button, { backgroundColor: theme.colors.highlight }]}
                 >
                   <Text
@@ -1079,13 +1356,15 @@ export function NewJournalModal({
                   </Text>
                 </Pressable>
                 <Pressable
-                  onPress={handleCreate}
-                  disabled={!canCreate}
+                  onPress={handleImportRenameSubmit}
+                  disabled={!importNewTitle.trim()}
                   style={[
                     styles.button,
                     {
-                      backgroundColor: canCreate ? theme.colors.primary : theme.colors.highlight,
-                      opacity: canCreate ? 1 : 0.5,
+                      backgroundColor: importNewTitle.trim()
+                        ? theme.colors.primary
+                        : theme.colors.highlight,
+                      opacity: importNewTitle.trim() ? 1 : 0.5,
                     },
                   ]}
                 >
@@ -1093,288 +1372,116 @@ export function NewJournalModal({
                     style={[
                       styles.buttonText,
                       {
-                        color: canCreate ? theme.colors.foreground : theme.colors.textSecondary,
+                        color: importNewTitle.trim()
+                          ? theme.colors.foreground
+                          : theme.colors.textSecondary,
                         fontFamily: theme.fonts.bold,
                       },
                     ]}
                   >
-                    {t.common.create}
+                    {t.common.confirm}
                   </Text>
                 </Pressable>
               </View>
             </View>
-          )}
-        </View>
-      </View>
-
-      <Modal
-        visible={showPasswordExplain}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setShowPasswordExplain(false)}
-      >
-        <View style={styles.explainOverlay}>
-          <View
-            style={[
-              styles.explainContent,
-              { backgroundColor: theme.colors.background, borderColor: theme.colors.border },
-            ]}
-          >
-            <Text
-              style={[
-                styles.explainTitle,
-                { color: theme.colors.text, fontFamily: theme.fonts.bold },
-              ]}
-            >
-              {t.home.passwordExplainTitle}
-            </Text>
-            <ScrollView style={styles.explainScroll}>
-              <Text
-                style={[
-                  styles.explainBody,
-                  { color: theme.colors.textSecondary, fontFamily: theme.fonts.regular },
-                ]}
-              >
-                {t.home.passwordExplainBody}
-              </Text>
-            </ScrollView>
-            <Pressable
-              style={[styles.explainCloseBtn, { backgroundColor: theme.colors.highlight }]}
-              onPress={() => setShowPasswordExplain(false)}
-            >
-              <Text
-                style={[
-                  styles.explainCloseBtnText,
-                  { color: theme.colors.text, fontFamily: theme.fonts.regular },
-                ]}
-              >
-                {t.common.close}
-              </Text>
-            </Pressable>
           </View>
-        </View>
-        <PrivacyShield />
-      </Modal>
+        )}
 
-      {/* Import password prompt */}
-      <Modal
-        visible={importNeedsPassword}
-        transparent
-        animationType="fade"
-        onRequestClose={() => {
-          setImportNeedsPassword(false);
-          setPendingCloudRemote(null);
-          resetImportState();
-        }}
-      >
-        <View style={styles.explainOverlay}>
-          <View
-            style={[
-              styles.explainContent,
-              { backgroundColor: theme.colors.background, borderColor: theme.colors.border },
-            ]}
-          >
-            <Text
+        {/* Cloud import picker */}
+        {showCloudImport && (
+          <View style={styles.explainOverlay}>
+            <View
               style={[
-                styles.explainTitle,
-                { color: theme.colors.text, fontFamily: theme.fonts.bold },
+                styles.explainContent,
+                { backgroundColor: theme.colors.background, borderColor: theme.colors.border },
               ]}
             >
-              {t.backup.importFromBackup}
-            </Text>
-            <Text
-              style={[
-                styles.explainBody,
-                {
-                  color: theme.colors.textSecondary,
-                  fontFamily: theme.fonts.regular,
-                  marginBottom: 16,
-                },
-              ]}
-            >
-              {t.backup.importPassword}
-            </Text>
-            <TextInput
-              style={[
-                styles.input,
-                {
-                  color: theme.colors.text,
-                  borderColor: theme.colors.border,
-                  borderWidth: theme.borderWidth || 1,
-                  backgroundColor: theme.colors.surface,
-                  fontFamily: theme.fonts.regular,
-                },
-              ]}
-              placeholder={t.home.password}
-              placeholderTextColor={theme.colors.textSecondary}
-              value={importPassword}
-              onChangeText={setImportPassword}
-              secureTextEntry
-              autoFocus
-              onSubmitEditing={handleImportPasswordSubmit}
-            />
-            <View style={styles.footer}>
-              <Pressable
-                onPress={() => {
-                  setImportNeedsPassword(false);
-                  setPendingCloudRemote(null);
-                  resetImportState();
-                }}
-                style={[styles.button, { backgroundColor: theme.colors.highlight }]}
+              <Text
+                style={[
+                  styles.explainTitle,
+                  { color: theme.colors.text, fontFamily: theme.fonts.bold },
+                ]}
               >
+                {t.sync.importFromCloud}
+              </Text>
+              {cloudJournals.length === 0 ? (
                 <Text
                   style={[
-                    styles.buttonText,
-                    { color: theme.colors.text, fontFamily: theme.fonts.regular },
+                    styles.explainBody,
+                    { color: theme.colors.textSecondary, fontFamily: theme.fonts.regular },
                   ]}
                 >
-                  {t.common.cancel}
+                  {t.sync.noCloudJournals}
                 </Text>
-              </Pressable>
-              {importPasswordOptional && (
-                <Pressable
-                  onPress={handleImportPasswordSkip}
-                  style={[styles.button, { backgroundColor: theme.colors.highlight }]}
-                >
-                  <Text
-                    style={[
-                      styles.buttonText,
-                      { color: theme.colors.text, fontFamily: theme.fonts.regular },
-                    ]}
-                  >
-                    {t.common.skip}
-                  </Text>
-                </Pressable>
+              ) : (
+                <ScrollView style={styles.explainScroll}>
+                  {cloudJournals.map((rj) => {
+                    const isLocal = cloudLocalIds.has(rj.id);
+                    return (
+                      <Pressable
+                        key={rj.id}
+                        onPress={() => !isLocal && handleCloudJournalSelect(rj)}
+                        disabled={isLocal}
+                        style={[
+                          styles.importButton,
+                          {
+                            borderColor: theme.colors.border,
+                            backgroundColor: theme.colors.surface,
+                            opacity: isLocal ? 0.5 : 1,
+                            paddingHorizontal: 14,
+                            justifyContent: 'flex-start',
+                          },
+                        ]}
+                      >
+                        <Feather
+                          name={isLocal ? 'check-circle' : 'book'}
+                          size={16}
+                          color={isLocal ? theme.colors.textSecondary : theme.colors.text}
+                        />
+                        <Text
+                          style={[
+                            styles.importText,
+                            {
+                              color: isLocal ? theme.colors.textSecondary : theme.colors.text,
+                              fontFamily: theme.fonts.regular,
+                              flex: 1,
+                            },
+                          ]}
+                        >
+                          {rj.title}
+                        </Text>
+                        {isLocal && (
+                          <Text
+                            style={{
+                              color: theme.colors.textSecondary,
+                              fontFamily: theme.fonts.regular,
+                              fontSize: 12,
+                            }}
+                          >
+                            {t.sync.journalAlreadyLocal}
+                          </Text>
+                        )}
+                      </Pressable>
+                    );
+                  })}
+                </ScrollView>
               )}
               <Pressable
-                onPress={handleImportPasswordSubmit}
-                disabled={!importPassword}
-                style={[
-                  styles.button,
-                  {
-                    backgroundColor: importPassword ? theme.colors.primary : theme.colors.highlight,
-                    opacity: importPassword ? 1 : 0.5,
-                  },
-                ]}
+                style={[styles.explainCloseBtn, { backgroundColor: theme.colors.highlight }]}
+                onPress={() => setShowCloudImport(false)}
               >
                 <Text
                   style={[
-                    styles.buttonText,
-                    {
-                      color: importPassword ? theme.colors.foreground : theme.colors.textSecondary,
-                      fontFamily: theme.fonts.bold,
-                    },
-                  ]}
-                >
-                  {t.common.confirm}
-                </Text>
-              </Pressable>
-            </View>
-          </View>
-        </View>
-        <PrivacyShield />
-      </Modal>
-
-      {/* Import rename prompt */}
-      <Modal
-        visible={importRenameNeeded}
-        transparent
-        animationType="fade"
-        onRequestClose={() => {
-          setImportRenameNeeded(false);
-          resetImportState();
-        }}
-      >
-        <View style={styles.explainOverlay}>
-          <View
-            style={[
-              styles.explainContent,
-              { backgroundColor: theme.colors.background, borderColor: theme.colors.border },
-            ]}
-          >
-            <Text
-              style={[
-                styles.explainTitle,
-                { color: theme.colors.text, fontFamily: theme.fonts.bold },
-              ]}
-            >
-              {t.backup.importRename}
-            </Text>
-            <Text
-              style={[
-                styles.explainBody,
-                {
-                  color: theme.colors.textSecondary,
-                  fontFamily: theme.fonts.regular,
-                  marginBottom: 16,
-                },
-              ]}
-            >
-              {t.backup.importConflict}
-            </Text>
-            <TextInput
-              style={[
-                styles.input,
-                {
-                  color: theme.colors.text,
-                  borderColor: theme.colors.border,
-                  borderWidth: theme.borderWidth || 1,
-                  backgroundColor: theme.colors.surface,
-                  fontFamily: theme.fonts.regular,
-                },
-              ]}
-              value={importNewTitle}
-              onChangeText={setImportNewTitle}
-              autoFocus
-              onSubmitEditing={handleImportRenameSubmit}
-            />
-            <View style={styles.footer}>
-              <Pressable
-                onPress={() => {
-                  setImportRenameNeeded(false);
-                  resetImportState();
-                }}
-                style={[styles.button, { backgroundColor: theme.colors.highlight }]}
-              >
-                <Text
-                  style={[
-                    styles.buttonText,
+                    styles.explainCloseBtnText,
                     { color: theme.colors.text, fontFamily: theme.fonts.regular },
                   ]}
                 >
-                  {t.common.cancel}
-                </Text>
-              </Pressable>
-              <Pressable
-                onPress={handleImportRenameSubmit}
-                disabled={!importNewTitle.trim()}
-                style={[
-                  styles.button,
-                  {
-                    backgroundColor: importNewTitle.trim()
-                      ? theme.colors.primary
-                      : theme.colors.highlight,
-                    opacity: importNewTitle.trim() ? 1 : 0.5,
-                  },
-                ]}
-              >
-                <Text
-                  style={[
-                    styles.buttonText,
-                    {
-                      color: importNewTitle.trim()
-                        ? theme.colors.foreground
-                        : theme.colors.textSecondary,
-                      fontFamily: theme.fonts.bold,
-                    },
-                  ]}
-                >
-                  {t.common.confirm}
+                  {t.common.close}
                 </Text>
               </Pressable>
             </View>
           </View>
-        </View>
+        )}
         <PrivacyShield />
       </Modal>
 
@@ -1389,108 +1496,6 @@ export function NewJournalModal({
           setThemeOverride(name ?? undefined);
         }}
       />
-
-      {/* Cloud import picker */}
-      <Modal
-        visible={showCloudImport}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setShowCloudImport(false)}
-      >
-        <View style={styles.explainOverlay}>
-          <View
-            style={[
-              styles.explainContent,
-              { backgroundColor: theme.colors.background, borderColor: theme.colors.border },
-            ]}
-          >
-            <Text
-              style={[
-                styles.explainTitle,
-                { color: theme.colors.text, fontFamily: theme.fonts.bold },
-              ]}
-            >
-              {t.sync.importFromCloud}
-            </Text>
-            {cloudJournals.length === 0 ? (
-              <Text
-                style={[
-                  styles.explainBody,
-                  { color: theme.colors.textSecondary, fontFamily: theme.fonts.regular },
-                ]}
-              >
-                {t.sync.noCloudJournals}
-              </Text>
-            ) : (
-              <ScrollView style={styles.explainScroll}>
-                {cloudJournals.map((rj) => {
-                  const isLocal = cloudLocalIds.has(rj.id);
-                  return (
-                    <Pressable
-                      key={rj.id}
-                      onPress={() => !isLocal && handleCloudJournalSelect(rj)}
-                      disabled={isLocal}
-                      style={[
-                        styles.importButton,
-                        {
-                          borderColor: theme.colors.border,
-                          backgroundColor: theme.colors.surface,
-                          opacity: isLocal ? 0.5 : 1,
-                          paddingHorizontal: 14,
-                          justifyContent: 'flex-start',
-                        },
-                      ]}
-                    >
-                      <Feather
-                        name={isLocal ? 'check-circle' : 'book'}
-                        size={16}
-                        color={isLocal ? theme.colors.textSecondary : theme.colors.text}
-                      />
-                      <Text
-                        style={[
-                          styles.importText,
-                          {
-                            color: isLocal ? theme.colors.textSecondary : theme.colors.text,
-                            fontFamily: theme.fonts.regular,
-                            flex: 1,
-                          },
-                        ]}
-                      >
-                        {rj.title}
-                      </Text>
-                      {isLocal && (
-                        <Text
-                          style={{
-                            color: theme.colors.textSecondary,
-                            fontFamily: theme.fonts.regular,
-                            fontSize: 12,
-                          }}
-                        >
-                          {t.sync.journalAlreadyLocal}
-                        </Text>
-                      )}
-                    </Pressable>
-                  );
-                })}
-              </ScrollView>
-            )}
-            <Pressable
-              style={[styles.explainCloseBtn, { backgroundColor: theme.colors.highlight }]}
-              onPress={() => setShowCloudImport(false)}
-            >
-              <Text
-                style={[
-                  styles.explainCloseBtnText,
-                  { color: theme.colors.text, fontFamily: theme.fonts.regular },
-                ]}
-              >
-                {t.common.close}
-              </Text>
-            </Pressable>
-          </View>
-        </View>
-        <PrivacyShield />
-      </Modal>
 
       {/* Data integrity warning */}
       <DataIntegrityWarningModal
@@ -1556,8 +1561,7 @@ export function NewJournalModal({
               ]
         }
       />
-      <PrivacyShield />
-    </Modal>
+    </>
   );
 }
 
@@ -1741,7 +1745,8 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   explainOverlay: {
-    flex: 1,
+    ...StyleSheet.absoluteFillObject,
+    zIndex: 20,
     justifyContent: 'center',
     alignItems: 'center',
     backgroundColor: 'rgba(0,0,0,0.4)',

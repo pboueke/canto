@@ -1,9 +1,11 @@
-import { Platform } from 'react-native';
+import { AppState, Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as ScreenCapture from 'expo-screen-capture';
 
 const BLOCK_SCREENSHOTS_KEY = 'canto_block_screenshots';
 const SCREEN_CAPTURE_KEY = 'canto-privacy';
+
+let androidResumeSubscription: { remove: () => void } | null = null;
 
 /** Opt-in: off by default because it also blocks screenshots the user may rely on. */
 export async function getBlockScreenshots(): Promise<boolean> {
@@ -47,6 +49,19 @@ export async function initializePrivacy(): Promise<void> {
     } catch (error) {
       console.warn('[Canto] App switcher protection could not be enabled:', error);
     }
+  }
+  if (Platform.OS === 'android') {
+    androidResumeSubscription?.remove();
+    // On Android API < 33, an early onPause() before async initializePrivacy()
+    // can cause MainActivity.onResume() to clear FLAG_SECURE. Re-asserting on
+    // foreground resume guarantees "Block screenshots" is never silently dropped.
+    androidResumeSubscription = AppState.addEventListener('change', (state) => {
+      if (state === 'active') {
+        void getBlockScreenshots().then((block) => {
+          if (block) return applyScreenCapturePolicy(true);
+        });
+      }
+    });
   }
   if (await getBlockScreenshots()) await applyScreenCapturePolicy(true);
 }

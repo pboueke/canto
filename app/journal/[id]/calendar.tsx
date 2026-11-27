@@ -14,6 +14,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ThemeContext, useTheme } from '@/hooks/useTheme';
 import { useI18n } from '@/hooks/useI18n';
 import { useJournalOverview } from '@/hooks/useStorage';
+import { useBiometricGate } from '@/hooks/useBiometricGate';
 import { useJournalKeys } from '@/contexts/JournalKeyContext';
 import { useCalendarScroll } from '@/contexts/CalendarScrollContext';
 import { CalendarHeader } from '@/components/journal/CalendarHeader';
@@ -37,6 +38,11 @@ export default function JournalCalendarScreen() {
   const derivedKey = id ? getKey(id) : null;
   const { overview, loading } = useJournalOverview(id, derivedKey);
   const journal = overview?.metadata ?? null;
+  const { biometricPending } = useBiometricGate({
+    journalId: id,
+    biometric: journal?.biometric,
+    secure: journal?.secure,
+  });
   const [revoked, setRevoked] = useState(false);
 
   useEffect(() => {
@@ -135,7 +141,7 @@ export default function JournalCalendarScreen() {
     [theme, setThemeName, isDark],
   );
 
-  if (revoked) {
+  if (revoked || biometricPending) {
     return (
       <ThemeContext.Provider value={themeContextValue}>
         <LockedPlaceholder />

@@ -5,6 +5,7 @@ import { useI18n } from '@/hooks/useI18n';
 import type { Comment } from 'canto-data';
 import { webModalContent } from '@/styles/web';
 import { PrivacyShield } from '@/components/common/PrivacyShield';
+import { useJournalKeys } from '@/contexts/JournalKeyContext';
 
 interface CommentModalProps {
   visible: boolean;
@@ -17,6 +18,7 @@ interface CommentModalProps {
 export function CommentModal({ visible, comment, onSave, onDelete, onClose }: CommentModalProps) {
   const { theme } = useTheme();
   const { t } = useI18n();
+  const { touchActivity } = useJournalKeys();
   const [text, setText] = useState('');
 
   useEffect(() => {
@@ -60,7 +62,10 @@ export function CommentModal({ visible, comment, onSave, onDelete, onClose }: Co
               },
             ]}
             value={text}
-            onChangeText={setText}
+            onChangeText={(next) => {
+              touchActivity();
+              setText(next);
+            }}
             multiline
             textAlignVertical="top"
             autoFocus

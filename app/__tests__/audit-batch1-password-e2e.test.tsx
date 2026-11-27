@@ -188,6 +188,9 @@ jest.mock('@/lib/attachment-display', () => ({
 jest.mock('@/lib/biometric', () => ({
   isBiometricAvailable: jest.fn(async () => false),
   authenticateBiometric: jest.fn(async () => true),
+  storeBiometricKey: jest.fn(async () => {}),
+  getBiometricKey: jest.fn(async () => null),
+  clearBiometricKey: jest.fn(async () => {}),
 }));
 jest.mock('@/contexts/GoogleAuthContext', () => ({
   useGoogleAuth: () => ({

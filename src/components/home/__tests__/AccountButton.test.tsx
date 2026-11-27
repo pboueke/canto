@@ -73,9 +73,17 @@ jest.mock('@/hooks/useStorage', () => ({
   })),
 }));
 
-jest.mock('@/contexts/JournalKeyContext', () => ({
-  useJournalKeys: () => ({ getKey: () => mockCachedKey }),
-}));
+jest.mock('@/contexts/JournalKeyContext', () => {
+  const overlay = { covered: false, locked: false, locking: false };
+  return {
+    useJournalKeys: () => ({
+      getKey: () => mockCachedKey,
+      getOverlayState: () => overlay,
+      subscribePrivacyCover: () => () => {},
+      dismissLockScreen: jest.fn(),
+    }),
+  };
+});
 
 jest.mock('@/contexts/GoogleAuthContext', () => ({
   useGoogleAuth: () => ({

@@ -23,9 +23,11 @@ import { NewJournalCard } from '@/components/home/NewJournalCard';
 import { NewJournalModal } from '@/components/home/NewJournalModal';
 import { JournalAccessModal } from '@/components/home/JournalAccessModal';
 import { AccountButton } from '@/components/home/AccountButton';
-import { authenticateBiometric } from '@/lib/biometric';
+import { authenticateBiometric, getBiometricKey, storeBiometricKey } from '@/lib/biometric';
 import { StorageIntegrityError } from '@/lib/storage/integrity';
 import { DiagnosticsCopyButton } from '@/components/common/DiagnosticsCopyButton';
+import { PrivacyShield } from '@/components/common/PrivacyShield';
+import { releaseAndZeroAesKey } from '@/lib/encryption/utils';
 import { ONBOARDING_KEY, isOnboardingDone, markOnboardingDone } from './onboarding';
 import type { Journal } from 'canto-data';
 
@@ -42,7 +44,15 @@ export default function HomeScreen() {
       ? error.code
       : null;
   const { create } = useCreateJournal();
-  const { deriveAndCache, getKey, clearKey, clearAll, markReadOnly } = useJournalKeys();
+  const {
+    deriveAndCache,
+    setKey,
+    getKey,
+    clearKey,
+    clearAll,
+    markReadOnly,
+    markBiometricVerified,
+  } = useJournalKeys();
   const [onboardingChecked, setOnboardingChecked] = useState(false);
 
   // Check onboarding status on mount
@@ -92,6 +102,7 @@ export default function HomeScreen() {
   const tapCountRef = useRef(0);
 
   const handleLogoPress = useCallback(() => {
+    if (!__DEV__) return;
     tapCountRef.current += 1;
     if (tapCountRef.current >= 7) {
       setDevUnlocked(true);
@@ -122,16 +133,44 @@ export default function HomeScreen() {
     kdfIterations?: number;
   }) {
     const journalId = await create(input, deriveAndCache);
+    if (input.biometric && Platform.OS !== 'web') {
+      markBiometricVerified(journalId);
+      const createdKey = getKey(journalId);
+      if (input.password && createdKey) {
+        await storeBiometricKey(journalId, createdKey);
+      }
+    }
     await refresh();
     setShowNewModal(false);
     router.push(`/journal/${journalId}`);
   }
 
   async function handleJournalPress(journal: Journal) {
-    // Biometric gate: skip on web (biometric is unavailable), fall through to password
+    // Biometric gate: skip on web (biometric is unavailable), fall through to password.
+    // For password-protected biometric journals, attempt hardware-backed SecureStore
+    // key retrieval first so biometric unlock avoids redundant password re-entry.
     if (journal.biometric && !getKey(journal.id) && Platform.OS !== 'web') {
+      if (journal.secure) {
+        const bioKey = await getBiometricKey(journal.id);
+        if (bioKey) {
+          let verdict: Awaited<ReturnType<typeof verifyJournalKey>> = 'invalid';
+          try {
+            verdict = await verifyJournalKey(journal.id, bioKey);
+          } catch {
+            verdict = 'invalid';
+          }
+          if (verdict === 'valid') {
+            setKey(journal.id, bioKey);
+            markBiometricVerified(journal.id);
+            router.push(`/journal/${journal.id}`);
+            return;
+          }
+          releaseAndZeroAesKey(bioKey);
+        }
+      }
       const success = await authenticateBiometric(t.home.biometricReason);
       if (!success) return;
+      markBiometricVerified(journal.id);
     }
 
     if (journal.secure && !getKey(journal.id)) {
@@ -157,8 +196,9 @@ export default function HomeScreen() {
     if (!accessJournal?.salt) return;
     const journalId = accessJournal.id;
     let verdict: Awaited<ReturnType<typeof verifyJournalKey>>;
+    let unlockedKey: Uint8Array | null = null;
     try {
-      const key = await deriveAndCache(
+      unlockedKey = await deriveAndCache(
         journalId,
         password,
         accessJournal.salt,
@@ -168,7 +208,7 @@ export default function HomeScreen() {
       // stored records. Only a key that opens none of them is a wrong
       // password; every other failure is an integrity state the journal
       // screen shows with its recovery options.
-      verdict = await verifyJournalKey(journalId, key);
+      verdict = await verifyJournalKey(journalId, unlockedKey);
     } catch (error) {
       // A key that could not be verified is never kept: the journal screen
       // reports the integrity state without it, and nothing can be written.
@@ -191,7 +231,12 @@ export default function HomeScreen() {
     // 'unverifiable' (only legacy zero-key records exist) still opens, read
     // only: the journal screen shows its integrity state, recovery refuses to
     // re-encrypt, and no save can write under a possibly mistyped key.
-    if (verdict === 'unverifiable') markReadOnly(journalId);
+    if (verdict === 'unverifiable') {
+      markReadOnly(journalId);
+    } else if (accessJournal.biometric && unlockedKey && Platform.OS !== 'web') {
+      await storeBiometricKey(journalId, unlockedKey);
+      markBiometricVerified(journalId);
+    }
     setAccessJournal(null);
     setAccessError(null);
     router.push(`/journal/${journalId}`);
@@ -334,6 +379,7 @@ export default function HomeScreen() {
             </Text>
           </View>
         </View>
+        <PrivacyShield />
       </Modal>
 
       <NewJournalModal
@@ -350,6 +396,7 @@ export default function HomeScreen() {
 
       <JournalAccessModal
         visible={!!accessJournal}
+        journalId={accessJournal?.id}
         journalTitle={accessJournal?.title ?? ''}
         onClose={() => setAccessJournal(null)}
         onUnlock={handleUnlock}

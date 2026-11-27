@@ -6,6 +6,7 @@ import { useFontPrefs } from '@/contexts/FontPrefsContext';
 import { type FontFamily, type FontSize, FONT_FAMILIES, FONT_SIZES } from '@/lib/font';
 import { type ThemeName, themes, themeNames } from '@/styles/themes';
 import { webModalContent } from '@/styles/web';
+import { PrivacyShield } from '@/components/common/PrivacyShield';
 
 interface ThemePickerModalProps {
   visible: boolean;
@@ -279,6 +280,7 @@ export function ThemePickerModal({
           </Pressable>
         </View>
       </View>
+      <PrivacyShield />
     </Modal>
   );
 }

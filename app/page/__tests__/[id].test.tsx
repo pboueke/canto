@@ -93,6 +93,7 @@ jest.mock('@/hooks/useStorage', () => ({
     loading: false,
     error: mockPageError,
   }),
+  useJournalOverview: () => ({ overview: null }),
   saveDraft: (...args: unknown[]) => (mockSaveDraft as (...a: unknown[]) => unknown)(...args),
   getDraft: (...args: unknown[]) => (mockGetDraft as (...a: unknown[]) => unknown)(...args),
   deleteDraft: (...args: unknown[]) => (mockDeleteDraft as (...a: unknown[]) => unknown)(...args),
@@ -382,9 +383,9 @@ describe('page editor encrypted drafts', () => {
   });
 
   it('flushes the draft before an auto-lock zeroes the key, then hides it', async () => {
-    mockGetAutoLockTimeout.mockResolvedValue(1);
     const { getByTestId, queryByText } = await renderEditor();
     fireEvent.press(getByTestId('page-content-edit'));
+    mockGetAutoLockTimeout.mockResolvedValue(1);
 
     await emitAppState('background');
     mockSaveDraft.mockClear();

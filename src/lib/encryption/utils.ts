@@ -33,7 +33,12 @@ export function releaseAndZeroAesKey(key: Uint8Array): void {
 function importAesKey(key: Uint8Array): Promise<AESEncryptionKey> {
   let imported = importedAesKeys.get(key);
   if (!imported) {
-    imported = AESEncryptionKey.import(key);
+    imported = AESEncryptionKey.import(key).catch((err) => {
+      if (importedAesKeys.get(key) === imported) {
+        importedAesKeys.delete(key);
+      }
+      throw err;
+    });
     importedAesKeys.set(key, imported);
   }
   return imported;
@@ -184,27 +189,38 @@ export function uint8ToBase64(bytes: Uint8Array): string {
 }
 
 export function base64ToUint8(base64: string): Uint8Array {
-  // Strip non-base64 characters (whitespace, BOM, null bytes) that
-  // Hermes's strict atob() rejects but JSZip decompression may introduce.
-  const str = base64.replace(/[^A-Za-z0-9+/=]/g, '');
+  // Strip only ASCII whitespace (newlines/spaces from PEM or line-wrapped payloads);
+  // reject any other non-base64 character instead of silently truncating.
+  const str = base64.replace(/[\r\n\t ]+/g, '');
+  if (str.length === 0) return new Uint8Array(0);
+  if (str.length % 4 !== 0) {
+    throw new Error('Invalid base64 length');
+  }
 
   let padding = 0;
   if (str.endsWith('==')) padding = 2;
   else if (str.endsWith('=')) padding = 1;
+
+  // Reject any '=' padding appearing before the trailing padding position
+  const firstPad = str.indexOf('=');
+  if (firstPad !== -1 && firstPad < str.length - padding) {
+    throw new Error('Invalid base64 padding');
+  }
 
   const outLen = (str.length * 3) / 4 - padding;
   const out = new Uint8Array(outLen);
 
   let j = 0;
   for (let i = 0; i < str.length; i += 4) {
-    const a = B64_LOOKUP[str.charCodeAt(i)];
-    const b = B64_LOOKUP[str.charCodeAt(i + 1)];
-    // Padding chars ('=') map to 255 in lookup — treat as 0 for decoding
-    const cChar = str.charCodeAt(i + 2);
-    const dChar = str.charCodeAt(i + 3);
-    const c = cChar === 61 /* '=' */ ? 0 : B64_LOOKUP[cChar];
-    const d = dChar === 61 /* '=' */ ? 0 : B64_LOOKUP[dChar];
-    // Detect invalid base64 characters (lookup returns 255 for unknown)
+    const aCode = str.charCodeAt(i);
+    const bCode = str.charCodeAt(i + 1);
+    const cCode = str.charCodeAt(i + 2);
+    const dCode = str.charCodeAt(i + 3);
+    const a = aCode < 128 ? B64_LOOKUP[aCode] : 255;
+    const b = bCode < 128 ? B64_LOOKUP[bCode] : 255;
+    const isLast = i + 4 === str.length;
+    const c = isLast && padding === 2 && cCode === 61 ? 0 : cCode < 128 ? B64_LOOKUP[cCode] : 255;
+    const d = isLast && padding >= 1 && dCode === 61 ? 0 : dCode < 128 ? B64_LOOKUP[dCode] : 255;
     if ((a | b | c | d) & 0x80) {
       throw new Error('Invalid base64 character in input');
     }
