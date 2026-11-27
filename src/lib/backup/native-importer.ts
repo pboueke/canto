@@ -350,10 +350,20 @@ export async function importNativeJournal(
     const finalPages = pages.map((page) => ({
       ...page,
       images: page.images.map(
-        (attachment) => importedAttachments.get(`${page.id}:${attachment.path}`) ?? attachment,
+        (attachment) =>
+          importedAttachments.get(`${page.id}:${attachment.path}`) ?? {
+            ...attachment,
+            path: '',
+            content: undefined,
+          },
       ),
       files: page.files.map(
-        (attachment) => importedAttachments.get(`${page.id}:${attachment.path}`) ?? attachment,
+        (attachment) =>
+          importedAttachments.get(`${page.id}:${attachment.path}`) ?? {
+            ...attachment,
+            path: '',
+            content: undefined,
+          },
       ),
     }));
     const newJournal: JournalContent = {

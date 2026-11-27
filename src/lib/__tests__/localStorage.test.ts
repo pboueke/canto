@@ -1084,7 +1084,7 @@ describe('chunked attachment storage (native)', () => {
     const legacy = {
       ...attachment,
       id: 'legacy-display',
-      path: '/mock-docs/legacy-display',
+      path: '/mock-docs/canto/j1/attachments/legacy-display',
       content: undefined,
       size: 1,
     };
@@ -1173,7 +1173,7 @@ describe('chunked attachment storage (native)', () => {
     const store = createLocalStore(createMockEncryption());
     const attachment: Attachment = {
       id: 'validation',
-      path: '/missing/root',
+      path: '/mock-docs/canto/j1/attachments/missing-root',
       name: 'validation.bin',
       type: 'file',
       encrypted: false,
@@ -1447,7 +1447,9 @@ describe('reencryptJournal', () => {
       status: 'known',
       bytes: 8,
     });
-    await expect(store.getAttachmentStorageSize!('/missing')).resolves.toEqual({
+    await expect(
+      store.getAttachmentStorageSize!('/mock-docs/canto/j1/attachments/missing'),
+    ).resolves.toEqual({
       status: 'missing',
     });
   });

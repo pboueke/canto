@@ -1,6 +1,12 @@
 import type { Journal, JournalContent, Page, Attachment } from 'canto-data';
 import type { EncryptionService } from '@/lib/encryption';
-import { aesGcmEncrypt, aesGcmDecrypt, generateUUID, uint8ToBase64 } from '@/lib/encryption/utils';
+import {
+  aesGcmEncrypt,
+  aesGcmDecrypt,
+  generateUUID,
+  releaseAndZeroAesKey,
+  uint8ToBase64,
+} from '@/lib/encryption/utils';
 import { safeJsonParse } from '@/lib/utils/json';
 import {
   catalogToOverview,
@@ -103,6 +109,34 @@ function getDraftPath(journalId: string, pageId: string): string {
 
 function getAttachmentsPrefix(journalId: string): string {
   return `${getJournalPath(journalId)}/attachments/`;
+}
+
+/**
+ * Enforce that any attachment read/delete/stream target strictly resides inside
+ * `canto/<journalId>/attachments/<entry>` with no traversal segments.
+ */
+function isAttachmentPathInBounds(path: string, journalId?: string): boolean {
+  if (!path || path.includes('\0') || path.includes('\\')) return false;
+  if (path.split('/').includes('..')) return false;
+  if (journalId !== undefined) {
+    const prefix = getAttachmentsPrefix(journalId);
+    return path.startsWith(prefix) && path.length > prefix.length;
+  }
+  const basePrefix = `${BASE_PATH}/`;
+  if (!path.startsWith(basePrefix)) return false;
+  const relative = path.slice(basePrefix.length);
+  const slashIdx = relative.indexOf('/');
+  if (slashIdx <= 0) return false;
+  const candidateJournalId = relative.slice(0, slashIdx);
+  if (!isSafeRecordId(candidateJournalId)) return false;
+  const afterJournal = relative.slice(slashIdx + 1);
+  return afterJournal.startsWith('attachments/') && afterJournal.length > 'attachments/'.length;
+}
+
+function assertAttachmentPathInBounds(path: string, journalId?: string): void {
+  if (!isAttachmentPathInBounds(path, journalId)) {
+    throw new Error('Invalid attachment path: outside journal attachments directory');
+  }
 }
 
 function hashCode(str: string): number {
@@ -1875,6 +1909,7 @@ export function createLocalStore(encryption: EncryptionService): LocalStore {
         Promise.resolve()
           .then(async () => {
             for (const att of attachments) {
+              if (!att.path || !isAttachmentPathInBounds(att.path, journalId)) continue;
               try {
                 if (att.content?.format === 'canto-chunked-v1') {
                   await idbDeletePrefix(`${att.path}/`);
@@ -1901,19 +1936,84 @@ export function createLocalStore(encryption: EncryptionService): LocalStore {
     ): Promise<string> {
       // Encrypted attachments must never be downgraded to device-only storage
       // when the password key is unavailable; require it and encrypt
-      // unconditionally.
-      const passwordKey = attachment.encrypted ? requireUsableDerivedKey(derivedKey) : undefined;
-      if (attachment.content?.format === 'canto-chunked-v1') {
+      // unconditionally. Clone into a private buffer so concurrent auto-lock
+      // zeroing cannot turn an in-flight write into zero-key ciphertext.
+      const passwordKey = attachment.encrypted
+        ? new Uint8Array(requireUsableDerivedKey(derivedKey))
+        : undefined;
+      try {
+        if (attachment.content?.format === 'canto-chunked-v1') {
+          const root = getChunkRoot(journalId, pageId, attachment);
+          if ((await idbListKeys(`${root}/`)).length > 0) {
+            throw new Error(`Attachment generation already exists: ${attachment.name}`);
+          }
+          try {
+            const chunks = splitBase64Chunks(data, attachment.content);
+            for (let index = 0; index < chunks.length; index++) {
+              const frame = encodeChunkFrame(journalId, pageId, attachment, index, chunks[index]);
+              const inner = passwordKey ? await aesGcmEncrypt(frame, passwordKey) : frame;
+              await idbPut(getChunkPath(root, index), await encryption.encrypt(inner));
+            }
+            await idbPut(
+              getChunkManifestPath(root),
+              await encryption.encrypt(JSON.stringify({ journalId, pageId, attachment })),
+            );
+            return root;
+          } catch (error) {
+            await idbDeletePrefix(`${root}/`);
+            throw error;
+          }
+        }
+        const path = getAttachmentPath(journalId, pageId, attachment);
+        const toDeviceEncrypt = passwordKey ? await aesGcmEncrypt(data, passwordKey) : data;
+        const ciphertext = await encryption.encrypt(toDeviceEncrypt);
+        await idbPut(path, ciphertext);
+        await idbPut(`${path}.size`, String(base64ByteLength(data)));
+        return path;
+      } finally {
+        if (passwordKey) releaseAndZeroAesKey(passwordKey);
+      }
+    },
+
+    async saveAttachmentStream(journalId, pageId, attachment, chunks, derivedKey): Promise<string> {
+      const passwordKey = attachment.encrypted
+        ? new Uint8Array(requireUsableDerivedKey(derivedKey))
+        : undefined;
+      try {
+        if (attachment.content?.format !== 'canto-chunked-v1') {
+          throw new Error(`Chunked content descriptor required for attachment: ${attachment.name}`);
+        }
         const root = getChunkRoot(journalId, pageId, attachment);
         if ((await idbListKeys(`${root}/`)).length > 0) {
           throw new Error(`Attachment generation already exists: ${attachment.name}`);
         }
+        let index = 0;
+        let written = 0;
         try {
-          const chunks = splitBase64Chunks(data, attachment.content);
-          for (let index = 0; index < chunks.length; index++) {
-            const frame = encodeChunkFrame(journalId, pageId, attachment, index, chunks[index]);
+          for await (const bytes of chunks) {
+            if (bytes.length === 0) continue;
+            if (bytes.length > attachment.content.chunkSize) {
+              throw new Error(`Attachment stream chunk exceeds limit: ${attachment.name}`);
+            }
+            if (index >= attachment.content.chunkCount) {
+              throw new Error(`Too many attachment chunks: ${attachment.name}`);
+            }
+            written += bytes.length;
+            const frame = encodeChunkFrame(
+              journalId,
+              pageId,
+              attachment,
+              index,
+              uint8ToBase64(bytes),
+            );
             const inner = passwordKey ? await aesGcmEncrypt(frame, passwordKey) : frame;
-            await idbPut(getChunkPath(root, index), await encryption.encrypt(inner));
+            await idbPut(getChunkPath(root, index++), await encryption.encrypt(inner));
+          }
+          if (
+            index !== attachment.content.chunkCount ||
+            written !== attachment.content.byteLength
+          ) {
+            throw new Error(`Attachment stream length mismatch: ${attachment.name}`);
           }
           await idbPut(
             getChunkManifestPath(root),
@@ -1924,57 +2024,8 @@ export function createLocalStore(encryption: EncryptionService): LocalStore {
           await idbDeletePrefix(`${root}/`);
           throw error;
         }
-      }
-      const path = getAttachmentPath(journalId, pageId, attachment);
-      const toDeviceEncrypt = passwordKey ? await aesGcmEncrypt(data, passwordKey) : data;
-      const ciphertext = await encryption.encrypt(toDeviceEncrypt);
-      await idbPut(path, ciphertext);
-      await idbPut(`${path}.size`, String(base64ByteLength(data)));
-      return path;
-    },
-
-    async saveAttachmentStream(journalId, pageId, attachment, chunks, derivedKey): Promise<string> {
-      const passwordKey = attachment.encrypted ? requireUsableDerivedKey(derivedKey) : undefined;
-      if (attachment.content?.format !== 'canto-chunked-v1') {
-        throw new Error(`Chunked content descriptor required for attachment: ${attachment.name}`);
-      }
-      const root = getChunkRoot(journalId, pageId, attachment);
-      if ((await idbListKeys(`${root}/`)).length > 0) {
-        throw new Error(`Attachment generation already exists: ${attachment.name}`);
-      }
-      let index = 0;
-      let written = 0;
-      try {
-        for await (const bytes of chunks) {
-          if (bytes.length === 0) continue;
-          if (bytes.length > attachment.content.chunkSize) {
-            throw new Error(`Attachment stream chunk exceeds limit: ${attachment.name}`);
-          }
-          if (index >= attachment.content.chunkCount) {
-            throw new Error(`Too many attachment chunks: ${attachment.name}`);
-          }
-          written += bytes.length;
-          const frame = encodeChunkFrame(
-            journalId,
-            pageId,
-            attachment,
-            index,
-            uint8ToBase64(bytes),
-          );
-          const inner = passwordKey ? await aesGcmEncrypt(frame, passwordKey) : frame;
-          await idbPut(getChunkPath(root, index++), await encryption.encrypt(inner));
-        }
-        if (index !== attachment.content.chunkCount || written !== attachment.content.byteLength) {
-          throw new Error(`Attachment stream length mismatch: ${attachment.name}`);
-        }
-        await idbPut(
-          getChunkManifestPath(root),
-          await encryption.encrypt(JSON.stringify({ journalId, pageId, attachment })),
-        );
-        return root;
-      } catch (error) {
-        await idbDeletePrefix(`${root}/`);
-        throw error;
+      } finally {
+        if (passwordKey) releaseAndZeroAesKey(passwordKey);
       }
     },
 
@@ -1984,6 +2035,7 @@ export function createLocalStore(encryption: EncryptionService): LocalStore {
       // page screen is open. Follow its bounded redirect chain so that screen's
       // stale attachment descriptor still opens the replacement content.
       for (let redirectDepth = 0; redirectDepth < 4; redirectDepth++) {
+        assertAttachmentPathInBounds(resolvedPath);
         const ciphertext = await idbGetAttachment(resolvedPath);
         if (ciphertext) {
           const deviceDecrypted = await encryption.decrypt(ciphertext);
@@ -2037,6 +2089,7 @@ export function createLocalStore(encryption: EncryptionService): LocalStore {
     },
 
     async deleteAttachment(path: string): Promise<void> {
+      assertAttachmentPathInBounds(path);
       await idbDelete(path);
       await idbDelete(`${path}.size`);
       await idbDeletePrefix(`${path}/`);
@@ -2046,6 +2099,7 @@ export function createLocalStore(encryption: EncryptionService): LocalStore {
       if (!attachment.content || attachment.content.format !== 'canto-chunked-v1') {
         throw new Error(`Chunked content descriptor required for attachment: ${attachment.name}`);
       }
+      assertAttachmentPathInBounds(attachment.path);
       for (let index = 0; index < attachment.content.chunkCount; index++) {
         // A resumed web sync supplies only missing remote indexes. Skipping
         // here is deliberately before IndexedDB and WebCrypto work.
@@ -2057,6 +2111,7 @@ export function createLocalStore(encryption: EncryptionService): LocalStore {
     },
 
     async forEachAttachmentDisplayChunk(attachment, visitor, derivedKey): Promise<void> {
+      assertAttachmentPathInBounds(attachment.path);
       if (attachment.content?.format !== 'canto-chunked-v1') {
         if (
           attachment.size === undefined ||
@@ -2146,6 +2201,7 @@ export function createLocalStore(encryption: EncryptionService): LocalStore {
     },
 
     async getAttachmentStorageSize(path: string) {
+      assertAttachmentPathInBounds(path);
       // Older records have no sidecar and are deliberately reported as unknown:
       // opening their value just to estimate its size would recreate the OOM path.
       const raw = await idbGet(`${path}.size`);
@@ -2166,292 +2222,328 @@ export function createLocalStore(encryption: EncryptionService): LocalStore {
       newKey: Uint8Array | undefined,
       onProgress?: (current: number, total: number) => void,
     ) {
-      if ((await idbListKeys(getDraftsPrefix(journal.id))).length > 0) {
-        throw new DraftsPendingError();
-      }
-      const skippedAttachments: { name: string; size?: number }[] = [];
-      const skippedPaths = new Set<string>();
-      const legacyAttachments = journal.pages
-        .filter((page) => !page.deleted)
-        .flatMap((page) => [...(page.images ?? []), ...(page.files ?? [])])
-        .filter((attachment) => !attachment.content);
-      const unsafeLegacyPaths = new Set<string>();
-      const unsafeLegacySizes = new Map<string, number | undefined>();
-      for (const attachment of legacyAttachments) {
-        // The sidecar is the local storage measurement. Metadata can be stale,
-        // so a small declared value must not authorize a large whole-value read.
-        const raw = await idbGet(`${attachment.path}.size`);
-        const stored = raw == null ? undefined : Number(raw);
-        const declared = attachment.size;
-        const validStored = stored != null && Number.isSafeInteger(stored) && stored >= 0;
-        const validDeclared = declared == null || (Number.isSafeInteger(declared) && declared >= 0);
-        const size = validStored && validDeclared ? Math.max(stored, declared ?? 0) : undefined;
-        if (size == null || size > LEGACY_ATTACHMENT_MEMORY_LIMIT_BYTES) {
-          unsafeLegacyPaths.add(attachment.path);
-          unsafeLegacySizes.set(attachment.path, size);
-        }
-      }
-      const incompatible = legacyAttachments.find(
-        (attachment) => attachment.encrypted && unsafeLegacyPaths.has(attachment.path),
-      );
-      if (incompatible) {
-        throw new Error(`Cannot safely re-encrypt legacy attachment: ${incompatible.name}`);
-      }
-      // Chunked payloads are password-encrypted one bounded frame at a time.
-      // Unsafe legacy values remain device-encrypted and outside the journal
-      // password layer rather than being opened as one whole string.
-      const remapAttachments = (arr: Attachment[] | undefined): Attachment[] =>
-        (arr ?? []).map((attachment) => {
-          if (!attachment.content && unsafeLegacyPaths.has(attachment.path)) {
-            skippedPaths.add(attachment.path);
-            skippedAttachments.push({
-              name: attachment.name,
-              size: unsafeLegacySizes.get(attachment.path) ?? attachment.size,
-            });
-            return { ...attachment, encrypted: false };
-          }
-          // A password transition must never rewrite chunks addressed by the
-          // published page. Give the replacement frames a new local/remote
-          // generation and publish the page only after that generation exists.
-          if (attachment.content?.format === 'canto-chunked-v1') {
-            return {
-              ...attachment,
-              encrypted: !!newKey,
-              content: { ...attachment.content, generation: generateUUID() },
-            };
-          }
-          return { ...attachment, encrypted: !!newKey };
-        });
-      const pages = journal.pages
-        .filter((p) => !p.deleted)
-        .map((p) => ({
-          ...p,
-          images: remapAttachments(p.images),
-          files: remapAttachments(p.files),
-        }));
-      const chunkFrames = pages
-        .flatMap((page) => [...(page.images ?? []), ...(page.files ?? [])])
-        .reduce(
-          (count, attachment) =>
-            count +
-            (attachment.content?.format === 'canto-chunked-v1' ? attachment.content.chunkCount : 0),
-          0,
-        );
-      const attachKeys = await idbListKeys(getAttachmentsPrefix(journal.id));
-      const encryptedAttachmentKeys: string[] = [];
-      const safeLegacyPaths = new Set(
-        legacyAttachments
-          .filter((attachment) => !unsafeLegacyPaths.has(attachment.path))
-          .map((attachment) => attachment.path),
-      );
-      for (const key of attachKeys) {
-        if (
-          safeLegacyPaths.has(key) &&
-          !(await isAttachmentSizeSidecar(key)) &&
-          !isChunkManifest(key) &&
-          !key.includes('/chunk-v1-')
-        )
-          encryptedAttachmentKeys.push(key);
-      }
-      const total = chunkFrames + pages.length + encryptedAttachmentKeys.length + 1;
-
-      const replacementRoots: { oldRoot: string; newRoot: string }[] = [];
-      const transactionRootPath = transactionRoot(`password-${generateUUID()}`);
-      const transaction: StorageTransaction = { phase: 'prepared', files: [] };
-      let progress = 0;
+      assertUsableDerivedKey(oldKey);
+      assertUsableDerivedKey(newKey);
+      const oldKeyCopy = oldKey ? new Uint8Array(oldKey) : undefined;
+      const newKeyCopy = newKey ? new Uint8Array(newKey) : undefined;
       try {
-        // Create every chunked replacement generation before modifying pages.
-        // If any bounded frame fails, the published page still points to its
-        // untouched previous generation.
-        for (let pageIndex = 0; pageIndex < pages.length; pageIndex++) {
-          const oldPage = journal.pages.find((page) => page.id === pages[pageIndex].id)!;
-          const newPage = pages[pageIndex];
-          for (const kind of ['images', 'files'] as const) {
-            for (let index = 0; index < oldPage[kind].length; index++) {
-              const oldAttachment = oldPage[kind][index];
-              const newAttachment = newPage[kind][index];
-              if (
-                !oldAttachment.content ||
-                oldAttachment.content.format !== 'canto-chunked-v1' ||
-                !newAttachment.content ||
-                newAttachment.content.format !== 'canto-chunked-v1'
-              )
-                continue;
-              const oldRoot = oldAttachment.path;
-              const newRoot = getChunkRoot(journal.id, newPage.id, newAttachment);
-              try {
-                for (
-                  let chunkIndex = 0;
-                  chunkIndex < oldAttachment.content.chunkCount;
-                  chunkIndex++
-                ) {
-                  const raw = await idbGetAttachment(getChunkPath(oldRoot, chunkIndex));
-                  if (!raw)
-                    throw new Error(
-                      `Attachment chunk missing: ${oldAttachment.name} #${chunkIndex}`,
+        if ((await idbListKeys(getDraftsPrefix(journal.id))).length > 0) {
+          throw new DraftsPendingError();
+        }
+        const skippedAttachments: { name: string; size?: number }[] = [];
+        const skippedPaths = new Set<string>();
+        const legacyAttachments = journal.pages
+          .filter((page) => !page.deleted)
+          .flatMap((page) => [...(page.images ?? []), ...(page.files ?? [])])
+          .filter((attachment) => !attachment.content);
+        const unsafeLegacyPaths = new Set<string>();
+        const unsafeLegacySizes = new Map<string, number | undefined>();
+        for (const attachment of legacyAttachments) {
+          // The sidecar is the local storage measurement. Metadata can be stale,
+          // so a small declared value must not authorize a large whole-value read.
+          const raw = await idbGet(`${attachment.path}.size`);
+          const stored = raw == null ? undefined : Number(raw);
+          const declared = attachment.size;
+          const validStored = stored != null && Number.isSafeInteger(stored) && stored >= 0;
+          const validDeclared =
+            declared == null || (Number.isSafeInteger(declared) && declared >= 0);
+          const size = validStored && validDeclared ? Math.max(stored, declared ?? 0) : undefined;
+          if (size == null || size > LEGACY_ATTACHMENT_MEMORY_LIMIT_BYTES) {
+            unsafeLegacyPaths.add(attachment.path);
+            unsafeLegacySizes.set(attachment.path, size);
+          }
+        }
+        const incompatible = legacyAttachments.find(
+          (attachment) => attachment.encrypted && unsafeLegacyPaths.has(attachment.path),
+        );
+        if (incompatible) {
+          throw new Error(`Cannot safely re-encrypt legacy attachment: ${incompatible.name}`);
+        }
+        // Chunked payloads are password-encrypted one bounded frame at a time.
+        // Unsafe legacy values remain device-encrypted and outside the journal
+        // password layer rather than being opened as one whole string.
+        const remapAttachments = (arr: Attachment[] | undefined): Attachment[] =>
+          (arr ?? []).map((attachment) => {
+            if (!attachment.content && unsafeLegacyPaths.has(attachment.path)) {
+              skippedPaths.add(attachment.path);
+              skippedAttachments.push({
+                name: attachment.name,
+                size: unsafeLegacySizes.get(attachment.path) ?? attachment.size,
+              });
+              return { ...attachment, encrypted: false };
+            }
+            // A password transition must never rewrite chunks addressed by the
+            // published page. Give the replacement frames a new local/remote
+            // generation and publish the page only after that generation exists.
+            if (attachment.content?.format === 'canto-chunked-v1') {
+              return {
+                ...attachment,
+                encrypted: !!newKeyCopy,
+                content: { ...attachment.content, generation: generateUUID() },
+              };
+            }
+            return { ...attachment, encrypted: !!newKeyCopy };
+          });
+        const activePages = journal.pages
+          .filter((p) => !p.deleted)
+          .map((p) => ({
+            ...p,
+            images: remapAttachments(p.images),
+            files: remapAttachments(p.files),
+          }));
+        const deletedPages = journal.pages.filter((p) => p.deleted);
+        const allReencryptedPages = [...activePages, ...deletedPages];
+        const chunkFrames = activePages
+          .flatMap((page) => [...(page.images ?? []), ...(page.files ?? [])])
+          .reduce(
+            (count, attachment) =>
+              count +
+              (attachment.content?.format === 'canto-chunked-v1'
+                ? attachment.content.chunkCount
+                : 0),
+            0,
+          );
+        const attachKeys = await idbListKeys(getAttachmentsPrefix(journal.id));
+        const encryptedAttachmentKeys: string[] = [];
+        const safeLegacyPaths = new Set(
+          legacyAttachments
+            .filter((attachment) => !unsafeLegacyPaths.has(attachment.path))
+            .map((attachment) => attachment.path),
+        );
+        for (const key of attachKeys) {
+          if (
+            safeLegacyPaths.has(key) &&
+            !(await isAttachmentSizeSidecar(key)) &&
+            !isChunkManifest(key) &&
+            !key.includes('/chunk-v1-')
+          )
+            encryptedAttachmentKeys.push(key);
+        }
+        const total = chunkFrames + allReencryptedPages.length + encryptedAttachmentKeys.length + 1;
+
+        const replacementRoots: { oldRoot: string; newRoot: string }[] = [];
+        const transactionRootPath = transactionRoot(`password-${generateUUID()}`);
+        const transaction: StorageTransaction = { phase: 'prepared', files: [] };
+        let progress = 0;
+        try {
+          // Create every chunked replacement generation before modifying pages.
+          // If any bounded frame fails, the published page still points to its
+          // untouched previous generation.
+          for (let pageIndex = 0; pageIndex < activePages.length; pageIndex++) {
+            const oldPage = journal.pages.find((page) => page.id === activePages[pageIndex].id)!;
+            const newPage = activePages[pageIndex];
+            for (const kind of ['images', 'files'] as const) {
+              for (let index = 0; index < oldPage[kind].length; index++) {
+                const oldAttachment = oldPage[kind][index];
+                const newAttachment = newPage[kind][index];
+                if (
+                  !oldAttachment.content ||
+                  oldAttachment.content.format !== 'canto-chunked-v1' ||
+                  !newAttachment.content ||
+                  newAttachment.content.format !== 'canto-chunked-v1'
+                )
+                  continue;
+                const oldRoot = oldAttachment.path;
+                const newRoot = getChunkRoot(journal.id, newPage.id, newAttachment);
+                try {
+                  for (
+                    let chunkIndex = 0;
+                    chunkIndex < oldAttachment.content.chunkCount;
+                    chunkIndex++
+                  ) {
+                    const raw = await idbGetAttachment(getChunkPath(oldRoot, chunkIndex));
+                    if (!raw)
+                      throw new Error(
+                        `Attachment chunk missing: ${oldAttachment.name} #${chunkIndex}`,
+                      );
+                    const frame = await decryptAttachmentFrame(
+                      await encryption.decrypt(raw),
+                      oldAttachment.encrypted,
+                      oldKeyCopy,
                     );
-                  const frame = await decryptAttachmentFrame(
-                    await encryption.decrypt(raw),
-                    oldAttachment.encrypted,
-                    oldKey,
+                    const data = decodeChunkFrame(
+                      frame,
+                      journal.id,
+                      oldPage.id,
+                      oldAttachment,
+                      chunkIndex,
+                    );
+                    const nextFrame = encodeChunkFrame(
+                      journal.id,
+                      newPage.id,
+                      newAttachment,
+                      chunkIndex,
+                      data,
+                    );
+                    const inner =
+                      newAttachment.encrypted && newKeyCopy
+                        ? await aesGcmEncrypt(nextFrame, newKeyCopy)
+                        : nextFrame;
+                    await idbPut(
+                      getChunkPath(newRoot, chunkIndex),
+                      await encryption.encrypt(inner),
+                    );
+                    onProgress?.(++progress, total);
+                  }
+                  await idbPut(
+                    getChunkManifestPath(newRoot),
+                    await encryption.encrypt(
+                      JSON.stringify({
+                        journalId: journal.id,
+                        pageId: newPage.id,
+                        attachment: newAttachment,
+                      }),
+                    ),
                   );
-                  const data = decodeChunkFrame(
-                    frame,
-                    journal.id,
-                    oldPage.id,
-                    oldAttachment,
-                    chunkIndex,
-                  );
-                  const nextFrame = encodeChunkFrame(
-                    journal.id,
-                    newPage.id,
-                    newAttachment,
-                    chunkIndex,
-                    data,
-                  );
-                  const inner =
-                    newAttachment.encrypted && newKey
-                      ? await aesGcmEncrypt(nextFrame, newKey)
-                      : nextFrame;
-                  await idbPut(getChunkPath(newRoot, chunkIndex), await encryption.encrypt(inner));
-                  onProgress?.(++progress, total);
+                  newAttachment.path = newRoot;
+                  replacementRoots.push({ oldRoot, newRoot });
+                } catch (error) {
+                  await idbDeletePrefix(`${newRoot}/`);
+                  throw error;
                 }
-                await idbPut(
-                  getChunkManifestPath(newRoot),
-                  await encryption.encrypt(
-                    JSON.stringify({
-                      journalId: journal.id,
-                      pageId: newPage.id,
-                      attachment: newAttachment,
-                    }),
-                  ),
-                );
-                newAttachment.path = newRoot;
-                replacementRoots.push({ oldRoot, newRoot });
-              } catch (error) {
-                await idbDeletePrefix(`${newRoot}/`);
-                throw error;
               }
             }
           }
-        }
 
-        for (const page of pages) {
-          onProgress?.(++progress, total);
-          const payload = JSON.stringify(page);
-          const inner = newKey ? await aesGcmEncrypt(payload, newKey) : payload;
+          // Re-encrypt EVERY persisted page, including soft-deleted tombstones,
+          // so a subsequent catalog rebuild never hits stale old-key tombstones.
+          for (const page of allReencryptedPages) {
+            onProgress?.(++progress, total);
+            const payload = JSON.stringify(page);
+            const inner = newKeyCopy ? await aesGcmEncrypt(payload, newKeyCopy) : payload;
+            transaction.files.push(
+              await stageRawFile(
+                transactionRootPath,
+                transaction.files.length,
+                getPagePath(journal.id, page.id),
+                await encryption.encrypt(inner),
+              ),
+            );
+          }
+
+          // Rebuild and stage page-catalog.json under the new key inside the same
+          // transaction so the catalog is never stale or left unencrypted.
+          const catalogPayload = JSON.stringify(createPageCatalog(journal.id, allReencryptedPages));
+          const catalogInner = newKeyCopy
+            ? await aesGcmEncrypt(catalogPayload, newKeyCopy)
+            : catalogPayload;
           transaction.files.push(
             await stageRawFile(
               transactionRootPath,
               transaction.files.length,
-              getPagePath(journal.id, page.id),
-              await encryption.encrypt(inner),
+              getPageCatalogPath(journal.id),
+              await encryption.encrypt(catalogInner),
             ),
           );
-        }
 
-        for (const key of encryptedAttachmentKeys) {
-          onProgress?.(++progress, total);
-          if (skippedPaths.has(key)) continue;
-          const raw = await idbGet(key);
-          if (!raw) continue;
-          let plaintext = await encryption.decrypt(raw);
-          if (oldKey) {
-            try {
-              plaintext = await aesGcmDecrypt(plaintext, oldKey);
-            } catch {
-              // Not password-encrypted
+          for (const key of encryptedAttachmentKeys) {
+            onProgress?.(++progress, total);
+            if (skippedPaths.has(key)) continue;
+            const raw = await idbGet(key);
+            if (!raw) continue;
+            let plaintext = await encryption.decrypt(raw);
+            if (oldKeyCopy) {
+              try {
+                plaintext = await aesGcmDecrypt(plaintext, oldKeyCopy);
+              } catch {
+                // Not password-encrypted
+              }
+            }
+            const toDeviceEncrypt = newKeyCopy
+              ? await aesGcmEncrypt(plaintext, newKeyCopy)
+              : plaintext;
+            transaction.files.push(
+              await stageRawFile(
+                transactionRootPath,
+                transaction.files.length,
+                key,
+                await encryption.encrypt(toDeviceEncrypt),
+              ),
+            );
+          }
+
+          // Chunk manifests are deliberately device-encrypted only: their attachment
+          // flags must follow the rewritten pages, but they are not attachment payloads.
+          for (const page of activePages) {
+            for (const attachment of [...(page.images ?? []), ...(page.files ?? [])]) {
+              if (attachment.content?.format === 'canto-chunked-v1' && attachment.path) {
+                await idbPut(
+                  getChunkManifestPath(attachment.path),
+                  await encryption.encrypt(
+                    JSON.stringify({ journalId: journal.id, pageId: page.id, attachment }),
+                  ),
+                );
+              }
             }
           }
-          const toDeviceEncrypt = newKey ? await aesGcmEncrypt(plaintext, newKey) : plaintext;
+
+          onProgress?.(++progress, total);
+          // eslint-disable-next-line @typescript-eslint/no-unused-vars
+          const { pages: _p, ...metadata } = journal;
+          const metadataPayload = JSON.stringify(metadata);
+          const metadataInner = newKeyCopy
+            ? await aesGcmEncrypt(metadataPayload, newKeyCopy)
+            : metadataPayload;
           transaction.files.push(
             await stageRawFile(
               transactionRootPath,
               transaction.files.length,
-              key,
-              await encryption.encrypt(toDeviceEncrypt),
+              getMetadataPath(journal.id),
+              await encryption.encrypt(metadataInner),
             ),
           );
-        }
 
-        // Chunk manifests are deliberately device-encrypted only: their attachment
-        // flags must follow the rewritten pages, but they are not attachment payloads.
-        for (const page of pages) {
-          for (const attachment of [...(page.images ?? []), ...(page.files ?? [])]) {
-            if (attachment.content?.format === 'canto-chunked-v1' && attachment.path) {
-              await idbPut(
-                getChunkManifestPath(attachment.path),
-                await encryption.encrypt(
-                  JSON.stringify({ journalId: journal.id, pageId: page.id, attachment }),
-                ),
-              );
-            }
+          const index = await readIndex();
+          const entry: Journal = {
+            id: journal.id,
+            title: journal.title,
+            icon: journal.icon,
+            date: journal.date,
+            secure: journal.secure,
+            salt: journal.salt,
+            biometric: journal.biometric,
+            kdfIterations: journal.kdfIterations,
+            themeOverride: journal.settings.themeOverride,
+          };
+          const existing = index.journals.findIndex((j) => j.id === journal.id);
+          if (existing >= 0) {
+            index.journals[existing] = entry;
+          } else {
+            index.journals.push(entry);
           }
-        }
-
-        onProgress?.(++progress, total);
-        // eslint-disable-next-line @typescript-eslint/no-unused-vars
-        const { pages: _p, ...metadata } = journal;
-        const metadataPayload = JSON.stringify(metadata);
-        const metadataInner = newKey
-          ? await aesGcmEncrypt(metadataPayload, newKey)
-          : metadataPayload;
-        transaction.files.push(
-          await stageRawFile(
-            transactionRootPath,
-            transaction.files.length,
-            getMetadataPath(journal.id),
-            await encryption.encrypt(metadataInner),
-          ),
-        );
-
-        const index = await readIndex();
-        const entry: Journal = {
-          id: journal.id,
-          title: journal.title,
-          icon: journal.icon,
-          date: journal.date,
-          secure: journal.secure,
-          salt: journal.salt,
-          biometric: journal.biometric,
-          kdfIterations: journal.kdfIterations,
-          themeOverride: journal.settings.themeOverride,
-        };
-        const existing = index.journals.findIndex((j) => j.id === journal.id);
-        if (existing >= 0) {
-          index.journals[existing] = entry;
-        } else {
-          index.journals.push(entry);
-        }
-        transaction.files.push(
-          await stageRawFile(
-            transactionRootPath,
-            transaction.files.length,
-            JOURNALS_INDEX_PATH,
-            await encryption.encrypt(JSON.stringify(index)),
-          ),
-        );
-        transaction.newRoots = replacementRoots.map(({ newRoot }) => newRoot);
-        transaction.oldRoots = replacementRoots.map(({ oldRoot }) => oldRoot);
-        await writeTransactionMarker(transactionRootPath, transaction);
-        transaction.phase = 'committing';
-        await writeTransactionMarker(transactionRootPath, transaction);
-        await applyStorageTransaction(transaction);
-        await idbDeletePrefix(`${transactionRootPath}/`);
-        // The new page is now durable. Old roots are only garbage-collected
-        // afterwards, so a failed copy can never make the published version
-        // unreadable.
-        return { skippedAttachments };
-      } catch (error) {
-        if (transaction.phase === 'prepared') {
-          await Promise.all(
-            replacementRoots.map(({ newRoot }) =>
-              idbDeletePrefix(`${newRoot}/`).catch(() => undefined),
+          transaction.files.push(
+            await stageRawFile(
+              transactionRootPath,
+              transaction.files.length,
+              JOURNALS_INDEX_PATH,
+              await encryption.encrypt(JSON.stringify(index)),
             ),
           );
-          await idbDeletePrefix(`${transactionRootPath}/`).catch(() => undefined);
+          transaction.newRoots = replacementRoots.map(({ newRoot }) => newRoot);
+          transaction.oldRoots = replacementRoots.map(({ oldRoot }) => oldRoot);
+          await writeTransactionMarker(transactionRootPath, transaction);
+          transaction.phase = 'committing';
+          await writeTransactionMarker(transactionRootPath, transaction);
+          await applyStorageTransaction(transaction);
+          await idbDeletePrefix(`${transactionRootPath}/`);
+          // The new page is now durable. Old roots are only garbage-collected
+          // afterwards, so a failed copy can never make the published version
+          // unreadable.
+          return { skippedAttachments };
+        } catch (error) {
+          if (transaction.phase === 'prepared') {
+            await Promise.all(
+              replacementRoots.map(({ newRoot }) =>
+                idbDeletePrefix(`${newRoot}/`).catch(() => undefined),
+              ),
+            );
+            await idbDeletePrefix(`${transactionRootPath}/`).catch(() => undefined);
+          }
+          throw error;
         }
-        throw error;
+      } finally {
+        if (oldKeyCopy) releaseAndZeroAesKey(oldKeyCopy);
+        if (newKeyCopy) releaseAndZeroAesKey(newKeyCopy);
       }
     },
 

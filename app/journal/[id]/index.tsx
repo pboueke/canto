@@ -101,6 +101,16 @@ export default function JournalScreen() {
     }, [id]),
   );
   const [showSettings, setShowSettings] = useState(false);
+  const settingsJournalRef = useRef<Omit<NonNullable<typeof overview>['metadata'], never> | null>(
+    null,
+  );
+  const settingsPageCountRef = useRef(0);
+  if (journal) {
+    settingsJournalRef.current = journal;
+  }
+  if (revoked && locked) {
+    settingsJournalRef.current = null;
+  }
   const [showExportModal, setShowExportModal] = useState(false);
   const [showSyncModal, setShowSyncModal] = useState(false);
   const { create: createPage } = useCreatePage(id, derivedKey);
@@ -155,6 +165,10 @@ export default function JournalScreen() {
       });
     return sorted;
   }, [overview, journal?.settings.sort]);
+
+  if (journal) {
+    settingsPageCountRef.current = pages.length;
+  }
 
   // Pages with an encrypted unsaved draft, so a draft stored by an auto-lock
   // can be found again after unlocking.
@@ -254,6 +268,23 @@ export default function JournalScreen() {
     );
   }
 
+  // Keep JournalSettings (and its ChangePasswordModal result/warnings) mounted
+  // across the brief key-change overview reload when the journal was NOT locked.
+  const activeSettingsJournal = journal ?? settingsJournalRef.current;
+  if (showSettings && activeSettingsJournal) {
+    return (
+      <ThemeContext.Provider value={themeContextValue}>
+        <JournalSettings
+          journal={activeSettingsJournal}
+          pageCount={journal ? pages.length : settingsPageCountRef.current}
+          derivedKey={derivedKey}
+          onClose={() => setShowSettings(false)}
+          onJournalChanged={refresh}
+        />
+      </ThemeContext.Provider>
+    );
+  }
+
   if (integrityError && !journal && id) {
     return (
       <ThemeContext.Provider value={themeContextValue}>
@@ -303,20 +334,6 @@ export default function JournalScreen() {
         >
           <ActivityIndicator size="large" color={theme.colors.primary} />
         </View>
-      </ThemeContext.Provider>
-    );
-  }
-
-  if (showSettings && journal) {
-    return (
-      <ThemeContext.Provider value={themeContextValue}>
-        <JournalSettings
-          journal={journal}
-          pageCount={pages.length}
-          derivedKey={derivedKey}
-          onClose={() => setShowSettings(false)}
-          onJournalChanged={refresh}
-        />
       </ThemeContext.Provider>
     );
   }

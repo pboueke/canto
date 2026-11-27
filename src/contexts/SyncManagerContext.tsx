@@ -76,7 +76,7 @@ export function useSyncState(journalId: string): SyncState {
 
 export function SyncManagerProvider({ children }: { children: ReactNode }) {
   const { accessToken, getAccessToken, isSignedIn } = useGoogleAuth();
-  const { onAutoLock } = useJournalKeys();
+  const { onAutoLock, onAnyJournalLocked } = useJournalKeys();
   const managerRef = useRef<SyncManager | null>(null);
   const [manager, setManager] = useState<SyncManager | null>(null);
 
@@ -118,6 +118,12 @@ export function SyncManagerProvider({ children }: { children: ReactNode }) {
       managerRef.current?.cancelAllSyncs();
     });
   }, [onAutoLock]);
+
+  useEffect(() => {
+    return onAnyJournalLocked((journalId) => {
+      managerRef.current?.cancelSync(journalId);
+    });
+  }, [onAnyJournalLocked]);
 
   useEffect(() => {
     if (!accessToken) {

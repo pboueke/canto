@@ -646,24 +646,41 @@ describe('SyncManager', () => {
   });
 
   describe('derivedKey passthrough', () => {
-    it('passes derivedKey to local.getJournal', async () => {
+    it('passes a private copy of derivedKey to local.getJournal and zeroes it after sync', async () => {
       const journal = makeJournal([]);
       const local = createMockLocalStore(journal);
+      const observedKeys: Uint8Array[] = [];
+      (local.getJournal as jest.Mock).mockImplementation(async (_id: string, k?: Uint8Array) => {
+        if (k) observedKeys.push(new Uint8Array(k));
+        return journal;
+      });
       const manager = new SyncManager(local, createMockRemoteStore());
-      const key = new Uint8Array(32);
+      const key = new Uint8Array(32).fill(7);
 
       await manager.syncJournal('j1', 'token', key);
 
-      expect(local.getJournal).toHaveBeenCalledWith('j1', key);
+      expect(observedKeys).toHaveLength(1);
+      expect(observedKeys[0]).toEqual(key);
+      // Caller's key buffer is untouched, while SyncManager's private copy was zeroed in finally
+      expect(key.every((b) => b === 7)).toBe(true);
+      const passedRef = (local.getJournal as jest.Mock).mock.calls[0][1] as Uint8Array;
+      expect(passedRef).not.toBe(key);
+      expect(passedRef.every((b) => b === 0)).toBe(true);
     });
 
-    it('passes derivedKey to local.savePage when downloading', async () => {
+    it('passes a private copy of derivedKey to local.savePage when downloading', async () => {
       const remotePage = makePage('p1', 1000);
       const journal = makeJournal([]);
       const local = createMockLocalStore(journal);
+      const observedKeys: Uint8Array[] = [];
+      (local.savePage as jest.Mock).mockImplementation(
+        async (_jId: string, _page: unknown, k?: Uint8Array) => {
+          if (k) observedKeys.push(new Uint8Array(k));
+        },
+      );
       const remote = createMockRemoteStore();
       const manager = new SyncManager(local, remote);
-      const key = new Uint8Array(32);
+      const key = new Uint8Array(32).fill(9);
 
       // Make the remote store return a page to download via sync index
       (remote.downloadSyncIndex as jest.Mock).mockResolvedValueOnce({
@@ -673,7 +690,9 @@ describe('SyncManager', () => {
 
       await manager.syncJournal('j1', 'token', key);
 
-      expect(local.savePage).toHaveBeenCalledWith('j1', remotePage, key, true);
+      expect(local.savePage).toHaveBeenCalledWith('j1', remotePage, expect.any(Uint8Array), true);
+      expect(observedKeys).toHaveLength(1);
+      expect(observedKeys[0]).toEqual(key);
     });
   });
 

@@ -9,7 +9,8 @@ import {
 import type { LocalStore } from '@/lib/storage/types';
 import type { RemoteStore, SyncErrorCode, SyncResult, SyncRunOutcome } from './types';
 import { deriveKey, DEFAULT_KDF_ITERATIONS } from '@/lib/encryption/password';
-import { base64ToUint8 } from '@/lib/encryption/utils';
+import { base64ToUint8, releaseAndZeroAesKey } from '@/lib/encryption/utils';
+import { assertUsableDerivedKey } from '@/lib/storage/integrity';
 import { RendererWorkLedger } from './renderer-work-ledger';
 
 const LAST_SYNC_PREFIX = 'canto:lastSync:';
@@ -205,27 +206,34 @@ export class SyncManager {
     }
 
     this.setState(journalId, { status: 'syncing', lastSynced });
+    let ownedSyncKey: Uint8Array | undefined;
     try {
       await this.connectWithToken(accessToken);
       throwIfCancelled();
       const engine = new SyncEngine(this.local, this.store);
 
-      // Ensure we always have a sync key. For password-protected journals the
-      // caller provides derivedKey. For non-secure journals we derive a key
-      // from the journal's salt with an empty password — this protects data
-      // on GDrive against passive scraping.
-      let syncKey = derivedKey;
-      if (!syncKey) {
+      // Ensure we always have a private copy of the sync key so in-place
+      // zeroing in JournalKeyContext cannot turn an active sync into zero-key
+      // ciphertext. Zero our private copy in finally.
+      if (derivedKey) {
+        assertUsableDerivedKey(derivedKey);
+        ownedSyncKey = new Uint8Array(derivedKey);
+      } else {
         const journals = await this.local.listJournals();
         throwIfCancelled();
         const journal = journals.find((j) => j.id === journalId);
         if (journal?.salt) {
           const saltBytes = base64ToUint8(journal.salt);
-          syncKey = await deriveKey('', saltBytes, journal.kdfIterations ?? DEFAULT_KDF_ITERATIONS);
+          ownedSyncKey = await deriveKey(
+            '',
+            saltBytes,
+            journal.kdfIterations ?? DEFAULT_KDF_ITERATIONS,
+          );
         } else {
           throw new Error(`[Sync] Journal ${journalId} has no salt — cannot derive sync key`);
         }
       }
+      const syncKey = ownedSyncKey;
 
       // Catalog-based no-op sync can compare hundreds of entries without an
       // await between them. Emitting a React state update for each comparison
@@ -329,6 +337,7 @@ export class SyncManager {
       });
       return null;
     } finally {
+      if (ownedSyncKey) releaseAndZeroAesKey(ownedSyncKey);
       if (isCurrentRun()) this.abortControllers.delete(journalId);
       this.locks.delete(journalId);
     }

@@ -142,15 +142,29 @@ export function JournalSettings({
   const handleDelete = useCallback(
     async (password?: string) => {
       setDeleteError(null);
-      if (journal.secure && password && journal.salt) {
+      if (journal.secure) {
+        if (!password || !journal.salt) {
+          setDeleteError(t.home.wrongPassword);
+          return;
+        }
+        const trialKey = await deriveKey(
+          password,
+          base64ToUint8(journal.salt),
+          journal.kdfIterations ?? DEFAULT_KDF_ITERATIONS,
+        );
+        let verdict: Awaited<ReturnType<typeof verifyJournalKey>>;
         try {
-          await deriveAndCache(journal.id, password, journal.salt, journal.kdfIterations);
-        } catch {
+          verdict = await verifyJournalKey(journal.id, trialKey);
+        } finally {
+          releaseAndZeroAesKey(trialKey);
+        }
+        if (verdict !== 'valid') {
           setDeleteError(t.home.wrongPassword);
           return;
         }
       }
       try {
+        manager?.cancelSync(journal.id);
         clearKey(journal.id);
         await deleteJournal(journal.id);
         // Clear sync state (lastSync, lastRemoteSalt) so a later recreate/re-import
@@ -164,7 +178,7 @@ export function JournalSettings({
         setDeleteError(err instanceof Error ? err.message : String(err));
       }
     },
-    [journal, deleteJournal, clearKey, deriveAndCache, manager, t],
+    [journal, deleteJournal, clearKey, manager, t],
   );
 
   const handleChangePassword = useCallback(
@@ -175,6 +189,9 @@ export function JournalSettings({
       // unchanged by JournalKeyProvider.
       touchActivity();
       const activityTimer = setInterval(touchActivity, 10_000);
+      let oldKeyCopy: Uint8Array | undefined;
+      let newKey: Uint8Array | undefined;
+      let newKeyCommitted = false;
       try {
         setPasswordError('');
         setPasswordResult(null);
@@ -182,8 +199,6 @@ export function JournalSettings({
 
         const encryption = getEncryptionService();
         const store = await getLocalStore();
-        let newKey: Uint8Array | undefined;
-        let newSalt: string = journal.salt;
 
         // Encrypted unsaved drafts are tied to the current password; refuse
         // rather than lose them. The user saves or discards them first.
@@ -194,7 +209,8 @@ export function JournalSettings({
         // Step 1: Verify the current password with a trial key that is never
         // cached, so a wrong password can't replace the working key.
         // (PBKDF2 always succeeds regardless of password — must actually try to decrypt)
-        if (journal.secure && currentPwd && journal.salt) {
+        if (journal.secure) {
+          if (!currentPwd || !journal.salt) throw new Error(t.home.wrongPassword);
           const trialKey = await deriveKey(
             currentPwd,
             base64ToUint8(journal.salt),
@@ -209,18 +225,27 @@ export function JournalSettings({
           if (verdict !== 'valid') throw new Error(t.home.wrongPassword);
         }
 
-        // Step 2: Generate new key if new password provided
+        // Step 2: Always rotate salt on any password change (add, change, or removal)
+        // so remote sync reliably distinguishes key transitions across devices.
+        const saltBytes = encryption.generateSalt();
+        const binary = Array.from(saltBytes, (b) => String.fromCharCode(b)).join('');
+        const newSalt = btoa(binary);
+
+        // Derive the new key locally WITHOUT caching it yet — caching before
+        // reencryptJournal would let an auto-lock zero it in place mid-loop.
         if (newPwd) {
-          const saltBytes = encryption.generateSalt();
-          const binary = Array.from(saltBytes, (b) => String.fromCharCode(b)).join('');
-          newSalt = btoa(binary);
-          newKey = await deriveAndCache(journal.id, newPwd, newSalt, kdfIterations);
+          newKey = await deriveKey(newPwd, saltBytes, kdfIterations ?? DEFAULT_KDF_ITERATIONS);
+        }
+
+        // Clone oldKey into a private buffer so a concurrent lock cannot zero it mid-read.
+        if (derivedKey) {
+          oldKeyCopy = new Uint8Array(derivedKey);
         }
 
         // Step 3: Build updated journal
         // Password rotation is an explicitly confirmed, full-data operation.
         // Settings itself opens from metadata + catalog without this scan.
-        const fullJournal = await tryLoadJournal(journal.id, derivedKey ?? undefined);
+        const fullJournal = await tryLoadJournal(journal.id, oldKeyCopy);
         if (!fullJournal) throw new Error(t.sync.syncError);
         const updatedJournal: JournalContent = {
           ...fullJournal,
@@ -230,12 +255,14 @@ export function JournalSettings({
           settings: { ...fullJournal.settings },
         };
 
-        // Step 4: Re-encrypt with progress
+        // Step 4: Re-encrypt with progress (cancel any active sync first so it
+        // never races a key transition).
+        manager?.cancelSync(journal.id);
         let result: ReencryptionResult;
         try {
           result = await store.reencryptJournal(
             updatedJournal,
-            derivedKey ?? undefined,
+            oldKeyCopy,
             newKey,
             (current, total) => {
               setPasswordProgress({
@@ -248,12 +275,6 @@ export function JournalSettings({
             },
           );
         } catch (err) {
-          // Restore the original key so user can still access their data
-          if (derivedKey) {
-            setKey(journal.id, derivedKey);
-          } else {
-            clearKey(journal.id);
-          }
           setPasswordProgress(null);
           throw new Error(
             `Re-encryption failed: ${err instanceof Error ? err.message : String(err)}. ` +
@@ -261,9 +282,16 @@ export function JournalSettings({
           );
         }
 
-        // Step 5: Update key cache
-        if (!newPwd) {
-          clearKey(journal.id);
+        // Step 5: Commit the new key to JournalKeyContext only AFTER storage
+        // re-encryption succeeded. When removing a password, derive and cache
+        // the empty-password sync key without firing onJournalLocked so
+        // JournalScreen keeps ChangePasswordModal mounted to show results and
+        // skippedAttachments.
+        if (newPwd && newKey) {
+          setKey(journal.id, newKey);
+          newKeyCommitted = true;
+        } else {
+          await deriveAndCache(journal.id, '', newSalt, undefined);
         }
 
         setPasswordProgress(null);
@@ -272,9 +300,11 @@ export function JournalSettings({
         return result;
       } finally {
         clearInterval(activityTimer);
+        if (oldKeyCopy) releaseAndZeroAesKey(oldKeyCopy);
+        if (newKey && !newKeyCommitted) releaseAndZeroAesKey(newKey);
       }
     },
-    [journal, derivedKey, deriveAndCache, setKey, clearKey, touchActivity, onJournalChanged, t],
+    [journal, derivedKey, deriveAndCache, setKey, manager, touchActivity, onJournalChanged, t],
   );
 
   const renderToggle = (

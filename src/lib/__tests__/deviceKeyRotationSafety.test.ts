@@ -150,6 +150,7 @@ import { ensureDeviceKeyBootstrap } from '@/lib/storage/bootstrap';
 import * as custody from '@/lib/encryption/device';
 import { recoverKeyRotation, _resetKeyCreationPromise } from '@/lib/encryption/device';
 import { aesGcmDecrypt, aesGcmEncrypt } from '@/lib/encryption/utils';
+import { encryptWithLegacyZeroKey } from '@/lib/__tests__/helpers/legacy-zero-key';
 import { deriveKey } from '@/lib/encryption/password';
 import { createPageCatalog } from '@/lib/journal-overview';
 import {
@@ -534,13 +535,13 @@ describe('legacy zero-key journals (repro D)', () => {
       ],
     });
     mockFs['/mock-docs/canto/s1/attachments/eimg-p2-1.jpg'] = await enc.encrypt(
-      await aesGcmEncrypt('cGljdHVyZQ==', ZERO),
+      await encryptWithLegacyZeroKey('cGljdHVyZQ=='),
     );
     mockFs['/mock-docs/canto/s1/pages/p2.json'] = await enc.encrypt(
-      await aesGcmEncrypt(JSON.stringify(edited), ZERO),
+      await encryptWithLegacyZeroKey(JSON.stringify(edited)),
     );
     mockFs['/mock-docs/canto/s1/page-catalog.json'] = await enc.encrypt(
-      await aesGcmEncrypt(JSON.stringify(createPageCatalog('s1', [edited])), ZERO),
+      await encryptWithLegacyZeroKey(JSON.stringify(createPageCatalog('s1', [edited]))),
     );
     return { enc, store, realKey, wrongKey };
   }
@@ -602,13 +603,13 @@ describe('legacy zero-key journals (repro D)', () => {
     );
     // Everything was written under the zeroed key: nothing proves any password.
     mockFs['/mock-docs/canto/z1/metadata.json'] = await enc.encrypt(
-      await aesGcmEncrypt(JSON.stringify(metadata), ZERO),
+      await encryptWithLegacyZeroKey(JSON.stringify(metadata)),
     );
     mockFs['/mock-docs/canto/z1/pages/p1.json'] = await enc.encrypt(
-      await aesGcmEncrypt(JSON.stringify(page('p1')), ZERO),
+      await encryptWithLegacyZeroKey(JSON.stringify(page('p1'))),
     );
     mockFs['/mock-docs/canto/z1/page-catalog.json'] = await enc.encrypt(
-      await aesGcmEncrypt(JSON.stringify(createPageCatalog('z1', [page('p1')])), ZERO),
+      await encryptWithLegacyZeroKey(JSON.stringify(createPageCatalog('z1', [page('p1')]))),
     );
     expect(await store.verifyJournalKey!('z1', key)).toBe('unverifiable');
     const before = { ...mockFs };
@@ -624,7 +625,7 @@ describe('legacy zero-key journals (repro D)', () => {
       await aesGcmDecrypt(await enc.decrypt(mockFs['/mock-docs/canto/s1/metadata.json']), realKey),
     );
     mockFs['/mock-docs/canto/s1/metadata.json'] = await enc.encrypt(
-      await aesGcmEncrypt(JSON.stringify(metadata), ZERO),
+      await encryptWithLegacyZeroKey(JSON.stringify(metadata)),
     );
     expect(await store.verifyJournalKey!('s1', realKey)).toBe('valid');
     await expect(store.getJournalOverview!('s1', realKey)).rejects.toMatchObject({
@@ -715,7 +716,7 @@ describe('collectDiagnostics', () => {
     const key = await deriveKey('pw', new Uint8Array(16).fill(9), 1000);
     await store.saveJournal(journal('d1', [page('p1'), page('p2')], true) as any, key);
     mockFs['/mock-docs/canto/d1/pages/p2.json'] = await enc.encrypt(
-      await aesGcmEncrypt(JSON.stringify(page('p2')), ZERO),
+      await encryptWithLegacyZeroKey(JSON.stringify(page('p2'))),
     );
     mockFs['/mock-docs/canto/d1/pages/p3.json'] = 'garbage';
     mockFs['/mock-docs/canto/orphan/metadata.json'] = await enc.encrypt('{}');
@@ -948,9 +949,9 @@ describe('rotation and recovery edge paths', () => {
     mockFs[`${base}/plain.jpg`] = await enc.encrypt('plain');
     mockFs[`${base}/real.jpg`] = await enc.encrypt(await aesGcmEncrypt('real', key));
     mockFs[`${base}/bad.jpg`] = 'not-device-ciphertext';
-    mockFs[`${chunkRoot}/0`] = await enc.encrypt(await aesGcmEncrypt('frame0', ZERO));
+    mockFs[`${chunkRoot}/0`] = await enc.encrypt(await encryptWithLegacyZeroKey('frame0'));
     mockFs['/mock-docs/canto/a1/pages/p2.json'] = await enc.encrypt(
-      await aesGcmEncrypt(JSON.stringify(legacyPage), ZERO),
+      await encryptWithLegacyZeroKey(JSON.stringify(legacyPage)),
     );
     return { enc, store, key, base, chunkRoot };
   }
@@ -1160,7 +1161,7 @@ describe('coverage of refusal paths', () => {
     const other = await deriveKey('wrong', new Uint8Array(16).fill(4), 1000);
     await store.saveJournal(journal('w1', [page('p1')], true) as any, key);
     mockFs['/mock-docs/canto/w1/pages/p1.json'] = await enc.encrypt(
-      await aesGcmEncrypt(JSON.stringify(page('p1')), ZERO),
+      await encryptWithLegacyZeroKey(JSON.stringify(page('p1'))),
     );
     const before = { ...mockFs };
     await expect(store.restoreJournalCatalog!('w1', other)).rejects.toMatchObject({

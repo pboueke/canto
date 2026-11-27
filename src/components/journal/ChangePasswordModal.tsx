@@ -70,7 +70,8 @@ export function ChangePasswordModal({
   const [busy, setBusy] = useState(false);
 
   const mismatch = newPassword !== '' && confirmPassword !== '' && newPassword !== confirmPassword;
-  const canSubmit = !busy && !mismatch && (!isSecure || currentPassword.length > 0);
+  const confirmationIncomplete = newPassword !== '' && confirmPassword !== newPassword;
+  const canSubmit = !busy && !confirmationIncomplete && (!isSecure || currentPassword.length > 0);
 
   const handleSubmit = () => {
     if (!canSubmit) return;

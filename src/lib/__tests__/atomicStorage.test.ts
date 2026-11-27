@@ -288,8 +288,8 @@ describe('reencryptJournal', () => {
     const progress: [number, number][] = [];
     await store.reencryptJournal(journal, undefined, undefined, (c, t) => progress.push([c, t]));
 
-    // Only 1 non-deleted page + 1 metadata = 2 total
-    expect(progress).toHaveLength(2);
+    // 1 active page + 1 soft-deleted tombstone page + 1 metadata = 3 total
+    expect(progress).toHaveLength(3);
   });
 
   it('re-encrypts attachments alongside pages', async () => {

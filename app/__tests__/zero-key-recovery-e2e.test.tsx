@@ -173,6 +173,7 @@ import { RecoverPagesModal } from '@/components/journal/RecoverPagesModal';
 import * as deviceKeyCustody from '@/lib/encryption/device';
 import { deriveKey } from '@/lib/encryption/password';
 import { aesGcmEncrypt, base64ToUint8 } from '@/lib/encryption/utils';
+import { encryptWithLegacyZeroKey } from '@/lib/__tests__/helpers/legacy-zero-key';
 import { createPageCatalog } from '@/lib/journal-overview';
 import { dictionaries } from '@/i18n/dictionaries';
 
@@ -240,10 +241,10 @@ describe('legacy zero-key lockout (e2e)', () => {
     // What <= 0.20.0 wrote when an editor saved after an auto-lock.
     const edited = page('p2', 'edited after the auto-lock');
     mockFs['/mock-docs/canto/s1/pages/p2.json'] = await device.encrypt(
-      await aesGcmEncrypt(JSON.stringify(edited), ZERO),
+      await encryptWithLegacyZeroKey(JSON.stringify(edited)),
     );
     mockFs['/mock-docs/canto/s1/page-catalog.json'] = await device.encrypt(
-      await aesGcmEncrypt(JSON.stringify(createPageCatalog('s1', [edited])), ZERO),
+      await encryptWithLegacyZeroKey(JSON.stringify(createPageCatalog('s1', [edited]))),
     );
 
     const home = render(

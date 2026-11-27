@@ -1,4 +1,5 @@
 import { aesGcmEncrypt } from '@/lib/encryption/utils';
+import { encryptWithLegacyZeroKey } from '@/lib/__tests__/helpers/legacy-zero-key';
 import {
   classifyPasswordLayer,
   countRecordLayer,
@@ -17,14 +18,14 @@ describe('key-integrity', () => {
       'real',
     );
     expect((await classifyPasswordLayer('{"a":1}', KEY)).layer).toBe('device-only');
-    expect((await classifyPasswordLayer(await aesGcmEncrypt('x', ZERO), KEY)).layer).toBe(
+    expect((await classifyPasswordLayer(await encryptWithLegacyZeroKey('x'), KEY)).layer).toBe(
       'legacy-zero',
     );
     expect((await classifyPasswordLayer(await aesGcmEncrypt('x', OTHER), KEY)).layer).toBe(
       'undecryptable',
     );
     // A zero key is never accepted as the supplied key.
-    expect((await classifyPasswordLayer(await aesGcmEncrypt('x', ZERO), ZERO)).layer).toBe(
+    expect((await classifyPasswordLayer(await encryptWithLegacyZeroKey('x'), ZERO)).layer).toBe(
       'legacy-zero',
     );
     expect(isZeroKey(new Uint8Array(16))).toBe(false);
@@ -59,16 +60,16 @@ describe('key-integrity', () => {
     // Only zero-key layers: no record can tell a right password from a wrong one.
     expect(
       await verifyKeyAgainstRecords(plainMeta, 'j', KEY, [
-        async () => await aesGcmEncrypt('{}', ZERO),
+        async () => await encryptWithLegacyZeroKey('{}'),
       ]),
     ).toBe('unverifiable');
-    expect(await verifyKeyAgainstRecords(await aesGcmEncrypt('{}', ZERO), 'j', KEY, [])).toBe(
+    expect(await verifyKeyAgainstRecords(await encryptWithLegacyZeroKey('{}'), 'j', KEY, [])).toBe(
       'unverifiable',
     );
     // A record the key cannot open, alongside zero-key ones, is a wrong password.
     expect(
       await verifyKeyAgainstRecords(plainMeta, 'j', KEY, [
-        async () => await aesGcmEncrypt('{}', ZERO),
+        async () => await encryptWithLegacyZeroKey('{}'),
         async () => await aesGcmEncrypt('{}', OTHER),
       ]),
     ).toBe('invalid');

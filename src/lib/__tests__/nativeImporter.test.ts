@@ -727,7 +727,7 @@ describe('importNativeJournal', () => {
     expect(mockExtractedBytes.has(mockExtractNativeArchiveEntry.mock.calls[0][2])).toBe(false);
   });
 
-  it('keeps page attachments that have no matching archive entry', async () => {
+  it('clears untrusted path and content on page attachments that have no matching archive entry', async () => {
     const sourcePage = {
       ...makePage(),
       images: [
@@ -760,8 +760,10 @@ describe('importNativeJournal', () => {
 
     await importNativeJournal('content://backup', 'Imported');
     const saved = mockStore.saveJournal.mock.calls[0][0] as JournalContent;
-    expect(saved.pages[0].files[0].path).toBe('file-missing.bin');
-    expect(saved.pages[0].images[0].path).toBe('image-missing.jpg');
+    expect(saved.pages[0].files[0].path).toBe('');
+    expect(saved.pages[0].files[0].content).toBeUndefined();
+    expect(saved.pages[0].images[0].path).toBe('');
+    expect(saved.pages[0].images[0].content).toBeUndefined();
   });
 
   it('stops between pages when the import is cancelled', async () => {

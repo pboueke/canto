@@ -69,6 +69,8 @@ interface JournalKeyContextValue {
   markReadOnly(journalId: string): void;
   /** Notify mounted screens when this journal's key is revoked/locked. */
   onJournalLocked(journalId: string, callback: () => void): () => void;
+  /** Subscribe to lock/revocation of any journal (e.g., to cancel active syncs). */
+  onAnyJournalLocked(callback: (journalId: string) => void): () => void;
 }
 
 const JournalKeyContext = createContext<JournalKeyContextValue>({
@@ -88,6 +90,7 @@ const JournalKeyContext = createContext<JournalKeyContextValue>({
   isLeaseValid: () => false,
   markReadOnly: () => {},
   onJournalLocked: () => () => {},
+  onAnyJournalLocked: () => () => {},
 });
 
 /** Upper bound on pre-lock draft flushes; the lock always completes. */
@@ -106,6 +109,7 @@ export function JournalKeyProvider({ children }: { children: ReactNode }) {
   const overlayRef = useRef<OverlayState>(NO_OVERLAY);
   const privacyListenersRef = useRef(new Set<() => void>());
   const journalLockListenersRef = useRef(new Map<string, Set<() => void>>());
+  const anyJournalLockListenersRef = useRef(new Set<(journalId: string) => void>());
   const epochsRef = useRef(new Map<string, number>());
   const readOnlyRef = useRef(new Set<string>());
 
@@ -118,6 +122,9 @@ export function JournalKeyProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const notifyJournalLocked = useCallback((journalId: string) => {
+    for (const listener of anyJournalLockListenersRef.current) {
+      listener(journalId);
+    }
     for (const listener of journalLockListenersRef.current.get(journalId) ?? []) {
       listener();
     }
@@ -194,6 +201,13 @@ export function JournalKeyProvider({ children }: { children: ReactNode }) {
     return () => {
       listeners.delete(callback);
       if (listeners.size === 0) journalLockListenersRef.current.delete(journalId);
+    };
+  }, []);
+
+  const onAnyJournalLocked = useCallback((callback: (journalId: string) => void) => {
+    anyJournalLockListenersRef.current.add(callback);
+    return () => {
+      anyJournalLockListenersRef.current.delete(callback);
     };
   }, []);
 
@@ -333,6 +347,7 @@ export function JournalKeyProvider({ children }: { children: ReactNode }) {
         isLeaseValid,
         markReadOnly,
         onJournalLocked,
+        onAnyJournalLocked,
       }}
     >
       {children}

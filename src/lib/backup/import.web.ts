@@ -303,13 +303,27 @@ export async function importJournal(
     }
 
     // --- Update attachment references ---
+    // Never preserve untrusted archive-supplied path or chunk descriptors for
+    // attachments that were not actually materialized from this archive.
     const finalPages = pages.map((page) => ({
       ...page,
       images: page.images.map((att) => {
-        return importedAttachments.get(`${page.id}:${att.path}`) ?? att;
+        return (
+          importedAttachments.get(`${page.id}:${att.path}`) ?? {
+            ...att,
+            path: '',
+            content: undefined,
+          }
+        );
       }),
       files: page.files.map((att) => {
-        return importedAttachments.get(`${page.id}:${att.path}`) ?? att;
+        return (
+          importedAttachments.get(`${page.id}:${att.path}`) ?? {
+            ...att,
+            path: '',
+            content: undefined,
+          }
+        );
       }),
     }));
 

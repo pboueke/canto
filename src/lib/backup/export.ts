@@ -8,7 +8,7 @@ import {
   rewriteAttachmentPaths,
 } from 'canto-data/format';
 import { getLocalStore } from '@/hooks/useStorage';
-import { aesGcmEncryptBytes } from '@/lib/encryption/utils';
+import { aesGcmEncryptBytes, releaseAndZeroAesKey } from '@/lib/encryption/utils';
 import { assertUsableDerivedKey } from '@/lib/storage/integrity';
 import { ExportError, classifyExportDataFailure, isExportError } from './export-errors';
 
@@ -48,9 +48,12 @@ export async function exportJournal(
   const zip = new JSZip();
 
   // Encrypted export must never silently downgrade to plaintext. A revoked
-  // (all-zero) key is rejected before any materialization begins.
-  if (encrypted) {
-    try {
+  // (all-zero) key is rejected before any materialization begins. Clone the
+  // key into a private buffer so concurrent auto-lock zeroing cannot corrupt
+  // or zero-key an in-flight export.
+  let exportKey: Uint8Array | undefined;
+  try {
+    if (encrypted) {
       assertUsableDerivedKey(derivedKey);
       if (!derivedKey) {
         throw new ExportError(
@@ -58,9 +61,13 @@ export async function exportJournal(
           'Encrypted export requires the journal key; the export was cancelled.',
         );
       }
-    } catch (err) {
-      throw classifyExportDataFailure(err);
+      exportKey = new Uint8Array(derivedKey);
+    } else if (derivedKey) {
+      assertUsableDerivedKey(derivedKey);
+      exportKey = new Uint8Array(derivedKey);
     }
+  } catch (err) {
+    throw classifyExportDataFailure(err);
   }
 
   const activePages = journal.pages.filter((p) => !p.deleted);
@@ -91,14 +98,14 @@ export async function exportJournal(
     // corruption on high-entropy data. Encrypted bytes don't compress anyway.
     const encOpts: JSZip.JSZipFileOptions = { compression: 'STORE' };
     const journalContent =
-      encrypted && derivedKey ? await aesGcmEncryptBytes(metadataJson, derivedKey) : metadataJson;
-    zip.file('journal.json', journalContent, encrypted && derivedKey ? encOpts : undefined);
+      encrypted && exportKey ? await aesGcmEncryptBytes(metadataJson, exportKey) : metadataJson;
+    zip.file('journal.json', journalContent, encrypted && exportKey ? encOpts : undefined);
 
     // --- Settings ---
     const settingsJson = JSON.stringify(journal.settings, null, 2);
     const settingsContent =
-      encrypted && derivedKey ? await aesGcmEncryptBytes(settingsJson, derivedKey) : settingsJson;
-    zip.file('settings.json', settingsContent, encrypted && derivedKey ? encOpts : undefined);
+      encrypted && exportKey ? await aesGcmEncryptBytes(settingsJson, exportKey) : settingsJson;
+    zip.file('settings.json', settingsContent, encrypted && exportKey ? encOpts : undefined);
 
     // --- Build path map for attachment rewriting ---
     const pathMap = new Map<string, string>();
@@ -112,8 +119,8 @@ export async function exportJournal(
       const page = rewrittenPages[i];
       const pageJson = JSON.stringify(page, null, 2);
       const content =
-        encrypted && derivedKey ? await aesGcmEncryptBytes(pageJson, derivedKey) : pageJson;
-      zip.file(`pages/${page.id}.json`, content, encrypted && derivedKey ? encOpts : undefined);
+        encrypted && exportKey ? await aesGcmEncryptBytes(pageJson, exportKey) : pageJson;
+      zip.file(`pages/${page.id}.json`, content, encrypted && exportKey ? encOpts : undefined);
 
       current++;
       onProgress?.({ current, total, phase: 'pages' });
@@ -123,7 +130,7 @@ export async function exportJournal(
     for (const entry of attachmentEntries) {
       const data = await store.getAttachment(
         entry.diskPath,
-        entry.isPasswordEncrypted ? derivedKey : undefined,
+        entry.isPasswordEncrypted ? exportKey : undefined,
       );
       if (!data) {
         throw new ExportError(
@@ -131,10 +138,10 @@ export async function exportJournal(
           'A referenced attachment could not be read; a partial backup would be unsafe.',
         );
       }
-      if (encrypted && derivedKey) {
+      if (encrypted && exportKey) {
         // Encrypted export: store as raw encrypted bytes (Uint8Array)
         // Use STORE to bypass deflate — encrypted data is incompressible
-        const encData = await aesGcmEncryptBytes(data, derivedKey);
+        const encData = await aesGcmEncryptBytes(data, exportKey);
         zip.file(`attachments/${entry.zipFilename}`, encData, encOpts);
       } else {
         // Unencrypted export: decode base64 → raw binary so files are directly usable
@@ -146,6 +153,8 @@ export async function exportJournal(
     }
   } catch (err) {
     throw classifyExportDataFailure(err);
+  } finally {
+    if (exportKey) releaseAndZeroAesKey(exportKey);
   }
 
   // --- Phase 2: archive construction and cache write (space/IO failures) ---

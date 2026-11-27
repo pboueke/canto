@@ -124,8 +124,23 @@ export async function downloadCloudPageAttachments({
       });
       return;
     }
-    const data = await aesGcmDecrypt(encrypted, syncKey);
-    attachment.path = await localStore.saveAttachment(journalId, page.id, attachment, data);
+    let data = await aesGcmDecrypt(encrypted, syncKey);
+    if (attachment.encrypted) {
+      // Backward compatibility: Canto <= 0.21.0 uploaded legacy encrypted
+      // attachments double-wrapped under syncKey.
+      try {
+        data = await aesGcmDecrypt(data, syncKey);
+      } catch {
+        // Already single-layer plaintext base64.
+      }
+    }
+    attachment.path = await localStore.saveAttachment(
+      journalId,
+      page.id,
+      attachment,
+      data,
+      attachment.encrypted ? syncKey : undefined,
+    );
   });
 
   return warnings;

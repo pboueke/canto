@@ -242,13 +242,15 @@ export function purgeEncryptedAttachmentDisplayCache(): void {
 /** Remove opaque files orphaned by a process death before any journal unlocks. */
 export function scavengeAttachmentDisplayCache(): void {
   if (Platform.OS === 'web') return;
-  try {
-    const cacheDir = new Directory(Paths.cache, 'canto-display');
-    if (!cacheDir.exists) return;
-    for (const entry of cacheDir.list()) {
-      if (entry instanceof File && entry.exists) entry.delete();
+  for (const dirName of ['canto-display', 'canto-share']) {
+    try {
+      const cacheDir = new Directory(Paths.cache, dirName);
+      if (!cacheDir.exists) continue;
+      for (const entry of cacheDir.list()) {
+        if (entry instanceof File && entry.exists) entry.delete();
+      }
+    } catch {
+      // A cache cleanup failure must never block the app from opening journals.
     }
-  } catch {
-    // A cache cleanup failure must never block the app from opening journals.
   }
 }

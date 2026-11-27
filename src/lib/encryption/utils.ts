@@ -42,13 +42,22 @@ function importAesKey(key: Uint8Array): Promise<AESEncryptionKey> {
 /** Yield the JS thread so touch events and animations can be processed. */
 const yieldThread = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
 
+const LEGACY_ZERO_KEY = new Uint8Array(32);
+
+function assertNonZeroKey(key: Uint8Array): void {
+  if (key.length !== 32) throw new Error(`Invalid AES key: expected 32 bytes, got ${key.length}`);
+  if (!key.some((byte) => byte !== 0)) {
+    throw new Error('Invalid AES key: all-zero key rejected');
+  }
+}
+
 /**
  * Encrypt plaintext with AES-256-GCM.
  * Returns base64([12-byte nonce][ciphertext][16-byte GCM tag]).
  * A unique nonce is generated via CSPRNG for every call.
  */
 export async function aesGcmEncrypt(plaintext: string, key: Uint8Array): Promise<string> {
-  if (key.length !== 32) throw new Error(`Invalid AES key: expected 32 bytes, got ${key.length}`);
+  assertNonZeroKey(key);
   const aesKey = await importAesKey(key);
   const sealed = await aesEncryptAsync(textEncoder.encode(plaintext), aesKey);
   // Expo Crypto's Web `combined('base64')` encoder concatenates one character
@@ -64,7 +73,7 @@ export async function aesGcmEncrypt(plaintext: string, key: Uint8Array): Promise
  * Throws if authentication fails (tampered data).
  */
 export async function aesGcmDecrypt(ciphertext: string, key: Uint8Array): Promise<string> {
-  if (key.length !== 32) throw new Error(`Invalid AES key: expected 32 bytes, got ${key.length}`);
+  assertNonZeroKey(key);
   if (ciphertext.length < Math.ceil((NONCE_LENGTH + TAG_LENGTH) / 3) * 4) {
     throw new Error('Invalid ciphertext: too short');
   }
@@ -82,13 +91,29 @@ export async function aesGcmDecrypt(ciphertext: string, key: Uint8Array): Promis
 }
 
 /**
+ * Read-only decryption helper exclusively for recovering Canto <= 0.20.0
+ * records written under an auto-locked all-zero key. Never usable for writes.
+ */
+export async function aesGcmDecryptLegacyZeroKey(ciphertext: string): Promise<string> {
+  if (ciphertext.length < Math.ceil((NONCE_LENGTH + TAG_LENGTH) / 3) * 4) {
+    throw new Error('Invalid ciphertext: too short');
+  }
+  await yieldThread();
+  const sealed = AESSealedData.fromCombined(base64ToUint8(ciphertext));
+  const aesKey = await importAesKey(LEGACY_ZERO_KEY);
+  const result = await aesDecryptAsync(sealed, aesKey);
+  await yieldThread();
+  return textDecoder.decode(result);
+}
+
+/**
  * Encrypt plaintext with AES-256-GCM, returning raw bytes.
  * Returns Uint8Array([12-byte nonce][ciphertext][16-byte GCM tag]).
  * Use this for binary storage (e.g. ZIP files) to avoid base64/string
  * round-trips that can be corrupted by JSZip compression on Hermes.
  */
 export async function aesGcmEncryptBytes(plaintext: string, key: Uint8Array): Promise<Uint8Array> {
-  if (key.length !== 32) throw new Error(`Invalid AES key: expected 32 bytes, got ${key.length}`);
+  assertNonZeroKey(key);
   const aesKey = await importAesKey(key);
   const sealed = await aesEncryptAsync(textEncoder.encode(plaintext), aesKey);
   const combined = await sealed.combined();
@@ -101,7 +126,7 @@ export async function aesGcmEncryptBytes(plaintext: string, key: Uint8Array): Pr
  * Counterpart to aesGcmEncryptBytes — operates on Uint8Array directly.
  */
 export async function aesGcmDecryptBytes(data: Uint8Array, key: Uint8Array): Promise<string> {
-  if (key.length !== 32) throw new Error(`Invalid AES key: expected 32 bytes, got ${key.length}`);
+  assertNonZeroKey(key);
   if (data.length < NONCE_LENGTH + TAG_LENGTH) {
     throw new Error('Invalid ciphertext: too short');
   }

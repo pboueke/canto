@@ -351,7 +351,9 @@ export class SyncEngine {
           });
           return;
         }
-        const data = await this.local.getAttachment(att.path);
+        const data = att.encrypted
+          ? await this.local.getAttachment(att.path, syncKey)
+          : await this.local.getAttachment(att.path);
         assertNotCancelled(signal);
         if (!data) {
           console.warn(`[Sync] Missing local attachment: ${att.path} (page ${page.id})`);
@@ -457,9 +459,21 @@ export class SyncEngine {
         if (!encrypted) {
           throw new Error(`[Sync] Attachment not found on remote: ${remotePath} (page ${page.id})`);
         }
-        const data = await aesGcmDecrypt(encrypted, syncKey);
+        let data = await aesGcmDecrypt(encrypted, syncKey);
         assertNotCancelled(signal);
-        const localPath = await this.local.saveAttachment(journalId, page.id, att, data);
+        if (att.encrypted) {
+          // Backward compatibility: Canto <= 0.21.0 uploaded legacy encrypted
+          // attachments double-wrapped under syncKey. Unwrap if the inner layer
+          // decrypts with syncKey so local storage always holds a single password layer.
+          try {
+            data = await aesGcmDecrypt(data, syncKey);
+          } catch {
+            // Single-layer plaintext base64.
+          }
+        }
+        const localPath = att.encrypted
+          ? await this.local.saveAttachment(journalId, page.id, att, data, syncKey)
+          : await this.local.saveAttachment(journalId, page.id, att, data);
         assertNotCancelled(signal);
         att.path = localPath;
       },
@@ -541,9 +555,10 @@ export class SyncEngine {
         [...loadedSnapshot.pages].map(([pageId, state]) => [pageId, { ...state }]),
       );
 
-      // Compare local salt and encrypted-flag with remote registry. When they differ
-      // we must determine whether the local user just changed the password (push) or
-      // another device changed it (abort to avoid corrupting remote with stale data).
+      // Compare local salt, encrypted-flag, and KDF iterations with remote registry.
+      // When they differ we must determine whether the local user just changed the
+      // password (push) or another device changed it (abort to avoid corrupting
+      // remote with stale data).
       const remoteJournals = await this.remote.listRemoteJournals();
       assertNotCancelled(signal);
       const remoteJournal = remoteJournals.find((j) => j.id === journalId);
@@ -552,6 +567,16 @@ export class SyncEngine {
         remoteJournal.salt != null &&
         localMetadata.salt != null &&
         remoteJournal.salt !== localMetadata.salt;
+      const encryptedMismatch =
+        remoteJournal != null &&
+        remoteJournal.encrypted != null &&
+        remoteJournal.encrypted !== localMetadata.secure;
+      const kdfMismatch =
+        remoteJournal != null &&
+        remoteJournal.kdfIterations != null &&
+        localMetadata.kdfIterations != null &&
+        remoteJournal.kdfIterations !== localMetadata.kdfIterations;
+      const keyMetadataMismatch = saltMismatch || encryptedMismatch || kdfMismatch;
 
       if (saltMismatch && previousRemoteSalt != null) {
         // We have history. Use it to disambiguate who changed the salt.
@@ -572,12 +597,19 @@ export class SyncEngine {
           );
         }
         // Otherwise: localChanged=true && remoteChanged=false → local rotated key, push it.
+      } else if (
+        !saltMismatch &&
+        encryptedMismatch &&
+        previousRemoteSalt != null &&
+        localMetadata.secure &&
+        !remoteJournal!.encrypted
+      ) {
+        // Backward compatibility for <= 0.21.0 clients that removed a password
+        // without rotating salt: a still-secure device must treat a passwordless
+        // remote as changed elsewhere instead of rolling it back.
+        throw new SyncPasswordChangedElsewhereError(localMetadata.title);
       }
-      // Note: encrypted-flag mismatch without salt-mismatch is not normally possible
-      // (adding/removing a password always generates a new salt — see JournalSettings.tsx).
-      // If it does occur, we fall through to push behaviour (no worse than the original
-      // engine, and this corner case is not the one the cross-device bug exposes).
-      const keyChanged = saltMismatch;
+      const keyChanged = keyMetadataMismatch;
       // Download remote sync index exactly once for timestamp comparison and
       // publication. The provider owns immutable delta merging thereafter.
       const publication = this.remote.openSyncIndexPublication

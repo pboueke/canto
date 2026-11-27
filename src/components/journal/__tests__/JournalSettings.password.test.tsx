@@ -157,20 +157,25 @@ describe('JournalSettings password change', () => {
     expect(mockReencrypt).not.toHaveBeenCalled();
   });
 
-  it('re-encrypts with the new key once the current password verifies', async () => {
+  it('re-encrypts with the new key once the current password verifies and caches it only after commit', async () => {
     mockVerify.mockResolvedValue('valid');
     mockTryLoadJournal.mockResolvedValue({ ...journal, pages: [] });
-    mockDeriveAndCache.mockResolvedValue(new Uint8Array(32).fill(6));
-    mockReencrypt.mockResolvedValue({ skippedAttachments: [] });
+    mockReencrypt.mockImplementation(async () => {
+      // C5: new key must NOT be cached in JournalKeyContext before reencryptJournal completes
+      expect(mockSetKey).not.toHaveBeenCalled();
+      expect(mockDeriveAndCache).not.toHaveBeenCalled();
+      return { skippedAttachments: [] };
+    });
     await renderSettings();
     await act(async () => {
       await mockPasswordProps!.onSubmit('current', 'next', 1000);
     });
     expect(mockReencrypt).toHaveBeenCalledWith(
       expect.objectContaining({ id: 'j1', secure: true }),
-      workingKey,
+      expect.any(Uint8Array),
       expect.any(Uint8Array),
       expect.any(Function),
     );
+    expect(mockSetKey).toHaveBeenCalledWith('j1', expect.any(Uint8Array));
   });
 });
