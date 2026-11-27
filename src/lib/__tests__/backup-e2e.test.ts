@@ -109,8 +109,11 @@ jest.mock('expo-file-system', () => {
 // ---------------------------------------------------------------------------
 // Mock expo-sharing
 // ---------------------------------------------------------------------------
+let lastSharedArchive = '';
 jest.mock('expo-sharing', () => ({
-  shareAsync: jest.fn(async () => {}),
+  shareAsync: jest.fn(async (uri: string) => {
+    lastSharedArchive = filesystem[uri] ?? '';
+  }),
 }));
 
 // ---------------------------------------------------------------------------
@@ -227,11 +230,11 @@ async function exportAndGetZipUri(
   encrypted: boolean,
   key?: Uint8Array,
 ): Promise<string> {
+  lastSharedArchive = '';
   await exportJournal(journal, encrypted, key);
-  const zipUri = Object.keys(filesystem).find((k) => k.endsWith('.canto.zip'))!;
-  // Copy to a stable import URI so subsequent exports don't overwrite
+  // Copy the shared archive to a stable import URI (export deletes cache file after share)
   const importUri = `/mock-cache/import-${Date.now()}-${Math.random().toString(36).slice(2)}.zip`;
-  filesystem[importUri] = filesystem[zipUri];
+  filesystem[importUri] = lastSharedArchive;
   return importUri;
 }
 
@@ -392,7 +395,7 @@ describe('unencrypted round-trip with attachments', () => {
     const zipUri = await exportAndGetZipUri(journal, false);
 
     // Verify ZIP has only one attachment file (deduped)
-    const zipBase64 = filesystem[Object.keys(filesystem).find((k) => k.endsWith('.canto.zip'))!];
+    const zipBase64 = lastSharedArchive;
     const zip = await JSZip.loadAsync(zipBase64, { base64: true });
     expect(zip.file(/^attachments\//).length).toBe(1);
 
@@ -437,7 +440,7 @@ describe('encrypted round-trip with attachments', () => {
     const zipUri = await exportAndGetZipUri(journal, true, key);
 
     // Verify ZIP content is actually encrypted
-    const zipBase64 = filesystem[Object.keys(filesystem).find((k) => k.endsWith('.canto.zip'))!];
+    const zipBase64 = lastSharedArchive;
     const zip = await JSZip.loadAsync(zipBase64, { base64: true });
     const attRaw = await zip.file(/^attachments\//)[0].async('uint8array');
     // Should not be readable as plain base64
@@ -779,7 +782,7 @@ describe('edge cases', () => {
     const zipUri = await exportAndGetZipUri(journal, false);
 
     // Verify ZIP has no attachment files
-    const zipBase64 = filesystem[Object.keys(filesystem).find((k) => k.endsWith('.canto.zip'))!];
+    const zipBase64 = lastSharedArchive;
     const zip = await JSZip.loadAsync(zipBase64, { base64: true });
     expect(zip.file(/^attachments\//).length).toBe(0);
 
@@ -879,7 +882,7 @@ describe('edge cases', () => {
 
     // Verify the ZIP filename ends with the extension extracted from "README" (no dot)
     // The code does: att.name.split('.').pop() ?? 'bin' → 'README' (no dot → returns 'README')
-    const zipBase64 = filesystem[Object.keys(filesystem).find((k) => k.endsWith('.canto.zip'))!];
+    const zipBase64 = lastSharedArchive;
     const zip = await JSZip.loadAsync(zipBase64, { base64: true });
     const attFiles = zip.file(/^attachments\//);
     expect(attFiles).toHaveLength(1);

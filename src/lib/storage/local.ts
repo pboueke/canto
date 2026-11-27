@@ -27,7 +27,8 @@ import type {
   ReencryptionResult,
 } from './types';
 import { DeviceKeyWriteBarrier, serializeDeviceKeyWrites } from './write-barrier';
-import { isSafeRecordId, safeRecordId } from './record-id';
+import { isSafeRecordId, safeFileExtension, safeRecordId } from './record-id';
+import { scavengeBackupCacheFiles } from '@/lib/backup/export';
 import { recordStorageIo } from './io-counters';
 import {
   assertUsableDerivedKey,
@@ -136,7 +137,7 @@ function getImportsDir(): Directory {
 }
 
 function getImportMarker(id: string): File {
-  return new File(getImportsDir(), id);
+  return new File(getImportsDir(), safeRecordId(id));
 }
 
 function hashCode(str: string): number {
@@ -152,21 +153,21 @@ function hashCode(str: string): number {
 function getAttachmentFile(journalId: string, pageId: string, attachment: Attachment): File {
   const typePrefix = attachment.type === 'image' ? 'img' : 'fl';
   const encPrefix = attachment.encrypted ? 'e' : '';
-  const ext = attachment.name.split('.').pop() ?? 'bin';
+  const ext = safeFileExtension(attachment.name);
   const hash = hashCode(attachment.name);
   return new File(
     getAttachmentsDir(journalId),
-    `${encPrefix}${typePrefix}-${pageId}-${hash}.${ext}`,
+    `${encPrefix}${typePrefix}-${safeRecordId(pageId)}-${hash}.${ext}`,
   );
 }
 
 function getChunkRoot(journalId: string, pageId: string, attachment: Attachment): Directory {
   // New descriptors receive an immutable generation, so writes are copy-on-
   // write and the old root remains readable until the updated page is saved.
-  const generation = attachment.content?.generation ?? 'legacy';
+  const generation = safeRecordId(attachment.content?.generation ?? 'legacy');
   return new Directory(
     getAttachmentsDir(journalId),
-    `chunk-v1-${pageId}-${attachment.id}-${generation}`,
+    `chunk-v1-${safeRecordId(pageId)}-${safeRecordId(attachment.id)}-${generation}`,
   );
 }
 
@@ -396,7 +397,18 @@ function recoverTmpFiles(dir: Directory): void {
     if (entry instanceof File && entry.name.endsWith('.tmp')) {
       const finalName = entry.name.slice(0, -4);
       const finalFile = new File(dir, finalName);
-      moveFile(entry, finalFile);
+      // Never overwrite an intact committed file with a potentially truncated
+      // .tmp file left by a crash mid-write; promote .tmp only when finalFile
+      // is absent or empty.
+      if (finalFile.exists && finalFile.size > 0) {
+        try {
+          entry.delete();
+        } catch {
+          // Best-effort cleanup of stray .tmp file.
+        }
+      } else {
+        moveFile(entry, finalFile);
+      }
     }
   }
 }
@@ -483,7 +495,7 @@ async function applyStorageTransaction(transaction: StorageTransaction): Promise
  * through deleting staged files must leave no marker that would make startup
  * replay an incomplete staging copy (and fail on every launch).
  */
-function retireTransaction(dir: Directory): void {
+function retireTransaction(dir: Directory, onSeal?: () => void): void {
   // The data is already applied. A cleanup failure must not surface as a
   // failed save (the caller would tell the user nothing changed); a leftover
   // directory is retried at startup.
@@ -495,7 +507,9 @@ function retireTransaction(dir: Directory): void {
     try {
       marker.write(JSON.stringify({ phase: 'retired', files: [] }));
     } catch {
-      // Both failed: nothing more can be done in this process.
+      // Both marker delete and retired rewrite failed: startup will replay
+      // this committing marker over any later writes, so seal the barrier now.
+      onSeal?.();
     }
     console.warn('[Canto] Storage transaction cleanup deferred:', error);
   }
@@ -506,11 +520,14 @@ function retireTransaction(dir: Directory): void {
   }
 }
 
-async function recoverTransactions(): Promise<void> {
+async function recoverTransactions(onSeal?: () => void): Promise<void> {
   const root = getTransactionsDir();
   if (!root.exists) return;
-  for (const entry of root.list()) {
-    if (!(entry instanceof Directory)) continue;
+  const entries = root
+    .list()
+    .filter((entry): entry is Directory => entry instanceof Directory)
+    .sort((a, b) => (a.name ?? a.uri).localeCompare(b.name ?? b.uri));
+  for (const entry of entries) {
     const transaction = await readTransactionMarker(entry);
     if (transaction?.phase === 'committing') {
       await applyStorageTransaction(transaction);
@@ -524,7 +541,7 @@ async function recoverTransactions(): Promise<void> {
         if (directory.exists) directory.delete();
       }
     }
-    retireTransaction(entry);
+    retireTransaction(entry, onSeal);
   }
 }
 
@@ -976,7 +993,7 @@ export function createLocalStore(encryption: EncryptionService): LocalStore {
           transaction.phase = 'committing';
           writeTransactionMarker(transactionDir, transaction);
           await applyStorageTransaction(transaction);
-          retireTransaction(transactionDir);
+          retireTransaction(transactionDir, () => barrier.seal());
         } catch (error) {
           if (transaction.phase === 'prepared' && transactionDir.exists) transactionDir.delete();
           throw error;
@@ -1031,7 +1048,7 @@ export function createLocalStore(encryption: EncryptionService): LocalStore {
       transaction.phase = 'committing';
       writeTransactionMarker(transactionDir, transaction);
       await applyStorageTransaction(transaction);
-      retireTransaction(transactionDir);
+      retireTransaction(transactionDir, () => barrier.seal());
     } catch (error) {
       if (transaction.phase === 'prepared' && transactionDir.exists) transactionDir.delete();
       throw error;
@@ -1088,7 +1105,7 @@ export function createLocalStore(encryption: EncryptionService): LocalStore {
       transaction.phase = 'committing';
       writeTransactionMarker(transactionDir, transaction);
       await applyStorageTransaction(transaction);
-      retireTransaction(transactionDir);
+      retireTransaction(transactionDir, () => barrier.seal());
     } catch (error) {
       if (transaction.phase === 'prepared' && transactionDir.exists) transactionDir.delete();
       throw error;
@@ -1145,7 +1162,7 @@ export function createLocalStore(encryption: EncryptionService): LocalStore {
       transaction.phase = 'committing';
       writeTransactionMarker(transactionDir, transaction);
       await applyStorageTransaction(transaction);
-      retireTransaction(transactionDir);
+      retireTransaction(transactionDir, () => barrier.seal());
     } catch (error) {
       if (transaction.phase === 'prepared' && transactionDir.exists) transactionDir.delete();
       throw error;
@@ -1423,7 +1440,7 @@ export function createLocalStore(encryption: EncryptionService): LocalStore {
 
       async cleanup() {
         const { transactionDir } = builder!;
-        retireTransaction(transactionDir);
+        retireTransaction(transactionDir, () => barrier.seal());
       },
 
       async clearCompletionMarker() {
@@ -1440,9 +1457,10 @@ export function createLocalStore(encryption: EncryptionService): LocalStore {
   const store: LocalStore = {
     async initialize(): Promise<void> {
       ensureDir(getBaseDir());
+      scavengeBackupCacheFiles();
       // Transactions have an explicit commit point; replay only committed
       // staging before exposing pages to callers.
-      await recoverTransactions();
+      await recoverTransactions(() => barrier.seal());
       await recoverIncompleteJournalImports();
       // Crash recovery: complete any interrupted single-file write
       if (getBaseDir().exists) {
@@ -1628,7 +1646,9 @@ export function createLocalStore(encryption: EncryptionService): LocalStore {
       // An empty directory is visible on a real filesystem. Check the index
       // before creating one, or a first journal looks like orphan durable data.
       const index = await readIndex();
-      ensureDir(getJournalDir(journal.id));
+      const journalDir = getJournalDir(journal.id);
+      const journalDirExisted = journalDir.exists;
+      ensureDir(journalDir);
       ensureDir(getPagesDir(journal.id));
       ensureDir(getAttachmentsDir(journal.id));
 
@@ -1644,7 +1664,20 @@ export function createLocalStore(encryption: EncryptionService): LocalStore {
       }
       // A full journal import must not become visible through journals.json
       // until its metadata, every page, and rebuildable catalog are durable.
-      await commitJournalAndIndex(journal, journalMetadata, index, derivedKey);
+      try {
+        await commitJournalAndIndex(journal, journalMetadata, index, derivedKey);
+      } catch (err) {
+        // Roll back a freshly created orphan journal directory if committing
+        // fails and no import marker owns the directory.
+        if (!journalDirExisted && !getImportMarker(journal.id).exists && journalDir.exists) {
+          try {
+            journalDir.delete();
+          } catch {
+            // Best-effort orphan directory cleanup.
+          }
+        }
+        throw err;
+      }
     },
 
     async saveJournalMetadata(metadata, derivedKey): Promise<void> {
@@ -1816,30 +1849,29 @@ export function createLocalStore(encryption: EncryptionService): LocalStore {
       // deletion made on another device), and that must never destroy unsaved
       // local typing. The editor discards the draft on a user delete.
 
-      // Clean up attachment files (non-blocking)
+      // Clean up attachment files inside the write barrier so a subsequent
+      // device-key rotation cannot race detached deletions.
       const attachments = [...(page.images ?? []), ...(page.files ?? [])];
       if (attachments.length > 0) {
-        Promise.resolve()
-          .then(async () => {
-            for (const att of attachments) {
-              if (att.path && isAttachmentPathInBounds(att.path, journalId)) {
-                try {
-                  if (att.content?.format === 'canto-chunked-v1') {
-                    const root = new Directory(att.path);
-                    if (root.exists) root.delete();
-                  } else {
-                    const file = new File(att.path);
-                    if (file.exists) file.delete();
-                  }
-                } catch {
-                  // Best-effort cleanup
+        try {
+          for (const att of attachments) {
+            if (att.path && isAttachmentPathInBounds(att.path, journalId)) {
+              try {
+                if (att.content?.format === 'canto-chunked-v1') {
+                  const root = new Directory(att.path);
+                  if (root.exists) root.delete();
+                } else {
+                  const file = new File(att.path);
+                  if (file.exists) file.delete();
                 }
+              } catch {
+                // Best-effort per-attachment cleanup
               }
             }
-          })
-          .catch((err) => {
-            console.warn(`[Canto] Failed to clean up attachments for page ${pageId}:`, err);
-          });
+          }
+        } catch (err) {
+          console.warn(`[Canto] Failed to clean up attachments for page ${pageId}:`, err);
+        }
       }
     },
 
@@ -2394,7 +2426,7 @@ export function createLocalStore(encryption: EncryptionService): LocalStore {
           transaction.phase = 'committing';
           writeTransactionMarker(transactionDir, transaction);
           await applyStorageTransaction(transaction);
-          retireTransaction(transactionDir);
+          retireTransaction(transactionDir, () => barrier.seal());
 
           // Pages and metadata now reference each new root. Cleanup is strictly
           // after publication and failure only leaks old files for later cleanup.

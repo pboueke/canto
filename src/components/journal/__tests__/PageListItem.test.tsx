@@ -2,7 +2,7 @@ import React from 'react';
 import { render } from '@testing-library/react-native';
 
 const mockGetKey = jest.fn();
-const mockGetAttachment = jest.fn();
+const mockMaterializeImage = jest.fn();
 const mockEnqueueThumbnail = jest.fn();
 
 jest.mock('@expo/vector-icons', () => ({
@@ -39,7 +39,7 @@ jest.mock('@/hooks/useI18n', () => ({
 
 jest.mock('@/hooks/useStorage', () => ({
   useAttachment: () => ({
-    getAttachment: (...args: unknown[]) => mockGetAttachment(...args),
+    materializeImage: (...args: unknown[]) => mockMaterializeImage(...args),
   }),
 }));
 
@@ -78,7 +78,7 @@ function makePagePreview(overrides?: Partial<ListPagePreview>): ListPagePreview 
 describe('PageListItem', () => {
   beforeEach(() => {
     mockGetKey.mockReset().mockReturnValue(undefined);
-    mockGetAttachment.mockReset().mockResolvedValue(null);
+    mockMaterializeImage.mockReset().mockResolvedValue(null);
     mockEnqueueThumbnail.mockReset().mockReturnValue(jest.fn());
   });
 
@@ -88,7 +88,10 @@ describe('PageListItem', () => {
       loadThumbnail = load;
       return jest.fn();
     });
-    mockGetAttachment.mockResolvedValue('image-data');
+    mockMaterializeImage.mockResolvedValue({
+      uri: 'file:///cache/attachment-display/thumb.jpg',
+      release: jest.fn(),
+    });
     const preview = makePagePreview({
       hasImage: true,
       firstImage: 'canto/j1/attachments/i-image.jpg',
@@ -97,8 +100,15 @@ describe('PageListItem', () => {
     });
     render(<PageListItem page={preview} journalId="j1" />);
 
-    await loadThumbnail!();
-    expect(mockGetAttachment).toHaveBeenCalledWith('canto/j1/attachments/i-image.jpg', true);
+    const uri = await loadThumbnail!();
+    expect(uri).toBe('file:///cache/attachment-display/thumb.jpg');
+    expect(mockMaterializeImage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        path: 'canto/j1/attachments/i-image.jpg',
+        encrypted: true,
+      }),
+      expect.any(AbortSignal),
+    );
   });
 
   it('does not enqueue a thumbnail read for an unknown-size legacy original', () => {
@@ -143,7 +153,7 @@ describe('PageListItem', () => {
     );
 
     expect(mockEnqueueThumbnail).not.toHaveBeenCalled();
-    expect(mockGetAttachment).not.toHaveBeenCalled();
+    expect(mockMaterializeImage).not.toHaveBeenCalled();
   });
 
   it('retries thumbnail loading after the journal key becomes available', () => {

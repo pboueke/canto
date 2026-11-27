@@ -25,7 +25,8 @@ async function thumbnailFromUri(uri: string): Promise<string> {
   context.drawImage(image, 0, 0, width, height);
 
   const encoded = canvas.toDataURL('image/jpeg', 0.6).split(',', 2)[1] ?? '';
-  const bytes = Math.floor((encoded.length * 3) / 4) - (encoded.endsWith('==') ? 2 : 0);
+  const padding = encoded.endsWith('==') ? 2 : encoded.endsWith('=') ? 1 : 0;
+  const bytes = Math.floor((encoded.length * 3) / 4) - padding;
   if (!encoded || bytes > THUMBNAIL_MAX_BYTES) {
     throw new Error('Generated thumbnail exceeds size limit');
   }

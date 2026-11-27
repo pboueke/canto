@@ -175,7 +175,7 @@ export async function exportJournal(
     const outFile = new File(cacheDir, fileName);
     if (outFile.exists) outFile.delete();
     outFile.create({ intermediates: true });
-    outFile.write(zipData, { encoding: 'base64' });
+    outFile.write(zipData);
 
     // --- Phase 3: native share sheet (share failures only) ---
     try {
@@ -185,9 +185,51 @@ export async function exportJournal(
       });
     } catch (err) {
       throw new ExportError('share', 'The backup could not be shared.', err);
+    } finally {
+      try {
+        if (outFile.exists) outFile.delete();
+      } catch {
+        // Best-effort cleanup; startup cache scavenging removes leftovers.
+      }
     }
   } catch (err) {
     if (isExportError(err)) throw err;
     throw new ExportError('archive', 'The backup archive could not be created.', err);
+  }
+}
+
+/**
+ * Best-effort startup cleanup of transient backup/thumbnail plaintext cache
+ * files left behind by interrupted exports, imports, or legacy thumbnail reads.
+ */
+export function scavengeBackupCacheFiles(): void {
+  try {
+    const exportsDir = new Directory(Paths.cache, 'exports');
+    if (exportsDir.exists) {
+      try {
+        exportsDir.delete();
+      } catch {
+        // Ignore locked/already-removed entries.
+      }
+    }
+    const cacheDir = new Directory(Paths.cache);
+    if (!cacheDir.exists) return;
+    for (const entry of cacheDir.list()) {
+      const name = entry.name;
+      if (
+        name.startsWith('canto-import-') ||
+        name.startsWith('canto-encrypted-import-') ||
+        name.startsWith('thumb-src-') ||
+        (name.startsWith('thumb-') && name.endsWith('.jpg'))
+      ) {
+        try {
+          entry.delete();
+        } catch {
+          // Best-effort cleanup.
+        }
+      }
+    }
+  } catch {
+    // Cache directory may be unavailable in restricted environments.
   }
 }

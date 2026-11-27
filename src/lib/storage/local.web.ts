@@ -25,8 +25,14 @@ import type {
   LocalStore,
 } from './types';
 import { DeviceKeyWriteBarrier, serializeDeviceKeyWrites } from './write-barrier';
-import { isSafeRecordId, safeRecordId } from './record-id';
-import { registerOpenTab, withRotationLock } from './tab-coordination.web';
+import { isSafeRecordId, safeFileExtension, safeRecordId } from './record-id';
+import {
+  acquireImportLock,
+  isImportLockHeld,
+  registerOpenTab,
+  withRotationLock,
+  withStorageMutationLock,
+} from './tab-coordination.web';
 import { recordStorageIo } from './io-counters';
 import {
   assertUsableDerivedKey,
@@ -152,16 +158,16 @@ function hashCode(str: string): number {
 function getAttachmentPath(journalId: string, pageId: string, attachment: Attachment): string {
   const typePrefix = attachment.type === 'image' ? 'img' : 'fl';
   const encPrefix = attachment.encrypted ? 'e' : '';
-  const ext = attachment.name.split('.').pop() ?? 'bin';
+  const ext = safeFileExtension(attachment.name);
   const hash = hashCode(attachment.name);
-  return `${getAttachmentsPrefix(journalId)}${encPrefix}${typePrefix}-${pageId}-${hash}.${ext}`;
+  return `${getAttachmentsPrefix(journalId)}${encPrefix}${typePrefix}-${safeRecordId(pageId)}-${hash}.${ext}`;
 }
 
 function getChunkRoot(journalId: string, pageId: string, attachment: Attachment): string {
   // A generation is a local copy-on-write root. The page starts referencing it
   // only after all chunks and the manifest have been written successfully.
-  const generation = attachment.content?.generation ?? 'legacy';
-  return `${getAttachmentsPrefix(journalId)}chunk-v1-${pageId}-${attachment.id}-${generation}`;
+  const generation = safeRecordId(attachment.content?.generation ?? 'legacy');
+  return `${getAttachmentsPrefix(journalId)}chunk-v1-${safeRecordId(pageId)}-${safeRecordId(attachment.id)}-${generation}`;
 }
 
 function getChunkPath(root: string, index: number): string {
@@ -173,7 +179,7 @@ function getChunkManifestPath(root: string): string {
 }
 
 function getImportMarkerPath(id: string): string {
-  return `${IMPORTS_PREFIX}${id}`;
+  return `${IMPORTS_PREFIX}${safeRecordId(id)}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -181,11 +187,13 @@ function getImportMarkerPath(id: string): string {
 // ---------------------------------------------------------------------------
 
 let dbInstance: IDBDatabase | null = null;
+let dbOpenPromise: Promise<IDBDatabase> | null = null;
 
 function openDB(): Promise<IDBDatabase> {
   if (dbInstance) return Promise.resolve(dbInstance);
+  if (dbOpenPromise) return dbOpenPromise;
 
-  return new Promise((resolve, reject) => {
+  dbOpenPromise = new Promise<IDBDatabase>((resolve, reject) => {
     const request = indexedDB.open(DB_NAME, DB_VERSION);
     request.onupgradeneeded = () => {
       const db = request.result;
@@ -194,15 +202,33 @@ function openDB(): Promise<IDBDatabase> {
       }
     };
     request.onsuccess = () => {
-      dbInstance = request.result;
-      resolve(dbInstance);
+      const db = request.result;
+      db.onclose = () => {
+        if (dbInstance === db) dbInstance = null;
+      };
+      db.onversionchange = () => {
+        db.close();
+        if (dbInstance === db) dbInstance = null;
+      };
+      dbInstance = db;
+      dbOpenPromise = null;
+      resolve(db);
     };
-    request.onerror = () => reject(request.error);
+    request.onerror = () => {
+      dbOpenPromise = null;
+      reject(request.error);
+    };
+    request.onblocked = () => {
+      dbOpenPromise = null;
+      reject(new Error('[IDB] Database open blocked by another tab'));
+    };
   });
+  return dbOpenPromise;
 }
 
 /** Reset the cached DB connection. Exported for test teardown only. */
 export function _resetDB(): void {
+  dbOpenPromise = null;
   if (dbInstance) {
     dbInstance.close();
     dbInstance = null;
@@ -358,41 +384,70 @@ async function idbPut(path: string, data: string): Promise<void> {
   });
 }
 
-async function idbDelete(path: string): Promise<void> {
+/** Execute one IndexedDB transaction with timeout + abort + single-settlement guard. */
+async function runIdbTx<T>(
+  mode: IDBTransactionMode,
+  label: string,
+  executor: (
+    tx: IDBTransaction,
+    store: IDBObjectStore,
+    resolve: (value: T) => void,
+    reject: (error: Error | DOMException | null) => void,
+  ) => void,
+  timeoutMs: number | null = IDB_TIMEOUT_MS,
+): Promise<T> {
   const db = await openDB();
-  return new Promise((resolve, reject) => {
-    const timeout = setTimeout(
-      () => reject(new Error(`[IDB] Timeout deleting ${path}`)),
-      IDB_TIMEOUT_MS,
-    );
-    const tx = db.transaction(STORE_NAME, 'readwrite');
+  return new Promise<T>((resolve, reject) => {
+    const tx = db.transaction(STORE_NAME, mode);
     const store = tx.objectStore(STORE_NAME);
+    let settled = false;
+    const clearHandlers = () => {
+      if (timeout !== undefined) clearTimeout(timeout);
+      tx.oncomplete = null;
+      tx.onerror = null;
+      tx.onabort = null;
+    };
+    const resolveOnce = (value: T) => {
+      if (settled) return;
+      settled = true;
+      clearHandlers();
+      resolve(value);
+    };
+    const rejectOnce = (error: Error | DOMException | null) => {
+      if (settled) return;
+      settled = true;
+      clearHandlers();
+      reject(error);
+    };
+    const timeout =
+      timeoutMs !== null
+        ? setTimeout(() => {
+            rejectOnce(new Error(`[IDB] Timeout ${label}`));
+            try {
+              tx.abort();
+            } catch {
+              // Transaction may have completed between timeout and abort.
+            }
+          }, timeoutMs)
+        : undefined;
+
+    tx.onerror = () => rejectOnce(tx.error);
+    tx.onabort = () => rejectOnce(tx.error ?? new Error('[IDB] Transaction aborted'));
+    executor(tx, store, resolveOnce, rejectOnce);
+  });
+}
+
+async function idbDelete(path: string): Promise<void> {
+  return runIdbTx<void>('readwrite', `deleting ${path}`, (tx, store, resolve) => {
+    tx.oncomplete = () => resolve();
     store.delete(path);
-    tx.oncomplete = () => {
-      clearTimeout(timeout);
-      resolve();
-    };
-    tx.onerror = () => {
-      clearTimeout(timeout);
-      reject(tx.error);
-    };
-    tx.onabort = () => {
-      clearTimeout(timeout);
-      reject(tx.error ?? new Error('[IDB] Transaction aborted'));
-    };
   });
 }
 
 /** Delete all entries whose key starts with the given prefix. */
 async function idbDeletePrefix(prefix: string): Promise<void> {
-  const db = await openDB();
-  return new Promise((resolve, reject) => {
-    const timeout = setTimeout(
-      () => reject(new Error(`[IDB] Timeout deleting prefix ${prefix}`)),
-      IDB_TIMEOUT_MS,
-    );
-    const tx = db.transaction(STORE_NAME, 'readwrite');
-    const store = tx.objectStore(STORE_NAME);
+  return runIdbTx<void>('readwrite', `deleting prefix ${prefix}`, (tx, store, resolve) => {
+    tx.oncomplete = () => resolve();
     const range = IDBKeyRange.bound(prefix, prefix + '\uffff');
     const req = store.openCursor(range);
     req.onsuccess = () => {
@@ -402,46 +457,47 @@ async function idbDeletePrefix(prefix: string): Promise<void> {
         cursor.continue();
       }
     };
-    tx.oncomplete = () => {
-      clearTimeout(timeout);
-      resolve();
-    };
-    tx.onerror = () => {
-      clearTimeout(timeout);
-      reject(tx.error);
-    };
-    tx.onabort = () => {
-      clearTimeout(timeout);
-      reject(tx.error ?? new Error('[IDB] Transaction aborted'));
-    };
   });
 }
 
 /** List all keys that start with the given prefix. */
 async function idbListKeys(prefix: string): Promise<string[]> {
-  const db = await openDB();
-  return new Promise((resolve, reject) => {
-    const timeout = setTimeout(
-      () => reject(new Error(`[IDB] Timeout listing keys for ${prefix}`)),
-      IDB_TIMEOUT_MS,
-    );
-    const tx = db.transaction(STORE_NAME, 'readonly');
-    const store = tx.objectStore(STORE_NAME);
-    const range = IDBKeyRange.bound(prefix, prefix + '\uffff');
-    const req = store.getAllKeys(range);
-    req.onsuccess = () => {
-      clearTimeout(timeout);
-      resolve(req.result as string[]);
-    };
-    req.onerror = () => {
-      clearTimeout(timeout);
-      reject(req.error);
-    };
-    tx.onabort = () => {
-      clearTimeout(timeout);
-      reject(tx.error ?? new Error('[IDB] Transaction aborted'));
-    };
-  });
+  return runIdbTx<string[]>(
+    'readonly',
+    `listing keys for ${prefix}`,
+    (_tx, store, resolve, reject) => {
+      const range = IDBKeyRange.bound(prefix, prefix + '\uffff');
+      const req = store.getAllKeys(range);
+      req.onsuccess = () => resolve(req.result as string[]);
+      req.onerror = () => reject(req.error);
+    },
+  );
+}
+
+/** Sum value lengths for a key set in one readonly cursor transaction (avoids per-key timeouts on large rotations). */
+async function idbSumKeyBytes(keys: ReadonlySet<string>): Promise<number> {
+  if (keys.size === 0) return 0;
+  return runIdbTx<number>(
+    'readonly',
+    'sizing library',
+    (tx, store, resolve, reject) => {
+      let total = 0;
+      tx.oncomplete = () => resolve(total);
+      const range = IDBKeyRange.bound(`${BASE_PATH}/`, `${BASE_PATH}/\uffff`);
+      const req = store.openCursor(range);
+      req.onsuccess = () => {
+        const cursor = req.result;
+        if (!cursor) return;
+        if (keys.has(String(cursor.key))) {
+          const record = cursor.value as { data?: string } | undefined;
+          total += record?.data?.length ?? 0;
+        }
+        cursor.continue();
+      };
+      req.onerror = () => reject(req.error);
+    },
+    null,
+  );
 }
 
 /** Size sidecars are raw decimal metadata, not encrypted attachment content. */
@@ -525,7 +581,9 @@ async function applyStorageTransaction(transaction: StorageTransaction): Promise
 
 async function recoverTransactions(): Promise<void> {
   const keys = await idbListKeys(TRANSACTIONS_PREFIX);
-  const roots = new Set(keys.map((key) => key.split('/').slice(0, -1).join('/')));
+  const roots = Array.from(new Set(keys.map((key) => key.split('/').slice(0, -1).join('/')))).sort(
+    (a, b) => a.localeCompare(b),
+  );
   for (const root of roots) {
     const transaction = await readTransactionMarker(root);
     if (transaction?.phase === 'committing') await applyStorageTransaction(transaction);
@@ -603,7 +661,7 @@ async function hasDurableJournalData(
     const name = key.split('/').pop();
     if (name === FIRST_INSTALL_MARKER_PATH.split('/').pop()) continue;
     if (name === DEVICE_KEY_ROTATION_COMPLETE_PATH.split('/').pop()) continue;
-    if (name === '.size') continue;
+    if (name?.endsWith('.size')) continue;
     const journalId = key.slice(BASE_PATH.length + 1).split('/')[0];
     if (!excludedJournalIds.has(journalId)) return true;
   }
@@ -728,7 +786,8 @@ interface TransactionBuilder {
 
 export function createLocalStore(encryption: EncryptionService): LocalStore {
   const barrier = new DeviceKeyWriteBarrier();
-  registerOpenTab();
+  const activeImportLocks = new Map<string, () => void>();
+  void registerOpenTab();
   /**
    * True only when the journal's device-only index entry declares the
    * password layer enabled. Unlike the metadata file — which is password-layer
@@ -880,6 +939,10 @@ export function createLocalStore(encryption: EncryptionService): LocalStore {
       if (!isSafeRecordId(journalId)) {
         // Never brick startup over a marker that cannot name a journal.
         console.warn('[Canto] Skipping an import marker with an unusable id');
+        continue;
+      }
+      // Never sweep or delete an import actively running in a sibling browser tab.
+      if (await isImportLockHeld(journalId)) {
         continue;
       }
       if (!committedIds.has(journalId) && marker) {
@@ -1483,8 +1546,7 @@ export function createLocalStore(encryption: EncryptionService): LocalStore {
             'A legacy attachment is too large to rotate safely.',
           );
         }
-        let bytes = 0;
-        for (const key of keys) bytes += (await idbGet(key))?.length ?? 0;
+        const bytes = await idbSumKeyBytes(new Set(keys));
         const available = await readAvailableQuota();
         if (available !== null && available < bytes * 1.1 + ROTATION_FREE_SPACE_MARGIN_BYTES) {
           throw new RotationBlockedError(
@@ -1557,6 +1619,7 @@ export function createLocalStore(encryption: EncryptionService): LocalStore {
 
   const store: LocalStore = {
     async initialize(): Promise<void> {
+      await registerOpenTab();
       await openDB();
       await recoverTransactions();
       await recoverIncompleteJournalImports();
@@ -1760,6 +1823,9 @@ export function createLocalStore(encryption: EncryptionService): LocalStore {
     },
 
     async beginJournalImport(id: string): Promise<void> {
+      if (!activeImportLocks.has(id)) {
+        activeImportLocks.set(id, await acquireImportLock(id));
+      }
       await idbPut(
         getImportMarkerPath(id),
         JSON.stringify({ version: 2, journalId: id, phase: 'prepared' }),
@@ -1781,15 +1847,25 @@ export function createLocalStore(encryption: EncryptionService): LocalStore {
     },
 
     async completeJournalImport(id: string): Promise<void> {
-      await idbDelete(getImportMarkerPath(id));
+      try {
+        await idbDelete(getImportMarkerPath(id));
+      } finally {
+        activeImportLocks.get(id)?.();
+        activeImportLocks.delete(id);
+      }
     },
 
     async abortJournalImport(id: string): Promise<void> {
       // Call the internal implementation directly: abortJournalImport is itself
       // a serialized mutation, so re-entering the write barrier through the
       // wrapped deleteJournal would deadlock on the mutation queue.
-      await deleteJournalRaw(id);
-      await idbDelete(getImportMarkerPath(id));
+      try {
+        await deleteJournalRaw(id);
+        await idbDelete(getImportMarkerPath(id));
+      } finally {
+        activeImportLocks.get(id)?.();
+        activeImportLocks.delete(id);
+      }
     },
 
     async hasCompletedDeviceKeyRotation(): Promise<boolean> {
@@ -1903,27 +1979,26 @@ export function createLocalStore(encryption: EncryptionService): LocalStore {
       // deletion made on another device), and that must never destroy unsaved
       // local typing. The editor discards the draft on a user delete.
 
-      // Clean up attachment entries from IDB (non-blocking)
+      // Clean up attachment entries inside the write barrier so a subsequent
+      // device-key rotation cannot race detached deletions.
       const attachments = [...(page.images ?? []), ...(page.files ?? [])];
       if (attachments.length > 0) {
-        Promise.resolve()
-          .then(async () => {
-            for (const att of attachments) {
-              if (!att.path || !isAttachmentPathInBounds(att.path, journalId)) continue;
-              try {
-                if (att.content?.format === 'canto-chunked-v1') {
-                  await idbDeletePrefix(`${att.path}/`);
-                } else {
-                  await idbDelete(att.path);
-                }
-              } catch {
-                // Best-effort cleanup
+        try {
+          for (const att of attachments) {
+            if (!att.path || !isAttachmentPathInBounds(att.path, journalId)) continue;
+            try {
+              if (att.content?.format === 'canto-chunked-v1') {
+                await idbDeletePrefix(`${att.path}/`);
+              } else {
+                await idbDelete(att.path);
               }
+            } catch {
+              // Best-effort per-attachment cleanup
             }
-          })
-          .catch((err) => {
-            console.warn(`[Canto] Failed to clean up attachments for page ${pageId}:`, err);
-          });
+          }
+        } catch (err) {
+          console.warn(`[Canto] Failed to clean up attachments for page ${pageId}:`, err);
+        }
       }
     },
 
@@ -2676,5 +2751,5 @@ export function createLocalStore(encryption: EncryptionService): LocalStore {
       await idbDelete(getDraftPath(journalId, pageId));
     },
   };
-  return serializeDeviceKeyWrites(store, barrier);
+  return serializeDeviceKeyWrites(store, barrier, withStorageMutationLock);
 }

@@ -774,6 +774,7 @@ describe('web multi-tab rotation (cross-platform review)', () => {
         ) => {
           if (options.mode === 'shared') {
             held.push({ name });
+            void callback();
             return new Promise(() => {});
           }
           return callback();

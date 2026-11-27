@@ -92,7 +92,13 @@ jest.mock('@/hooks/useStorage', () => ({
   },
   listDrafts: async () => mockDraftIds,
   useCreatePage: () => ({ create: mockCreatePage }),
-  useAttachment: () => ({ getAttachment: mockGetAttachment }),
+  useAttachment: () => ({
+    getAttachment: mockGetAttachment,
+    materializeImage: async () => {
+      await mockGetAttachment();
+      return { uri: 'file:///cache/attachment-display/thumb.jpg', release: jest.fn() };
+    },
+  }),
 }));
 
 jest.mock('@/hooks/useKeyLease', () => ({

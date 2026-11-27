@@ -15,6 +15,10 @@ const OPTIMIZED_RESOURCE_SHRINKING_KEY = 'android.r8.optimizedResourceShrinking'
 // The precise R8 transformation is not yet known; avoid keeping all Expo Records.
 const EXPO_RECORD_CONVERTER_KEEP_RULE =
   '-keep class expo.modules.kotlin.records.RecordTypeConverter* { *; }';
+const CANTO_ARCHIVE_KEEP_RULES = [
+  '-keep class **.CantoArchiveModule { *; }',
+  '-keep class **.CantoArchivePackage { *; }',
+];
 
 function countOccurrences(contents, value) {
   return contents.split(value).length - 1;
@@ -68,14 +72,20 @@ function upsertOptimizedResourceShrinking(properties) {
 }
 
 function upsertExpoRecordConverterKeepRule(contents) {
-  const occurrences = contents
-    .split(/\r?\n/)
-    .filter((line) => line.trim() === EXPO_RECORD_CONVERTER_KEEP_RULE).length;
+  const lines = contents.split(/\r?\n/).map((line) => line.trim());
+  const occurrences = lines.filter((line) => line === EXPO_RECORD_CONVERTER_KEEP_RULE).length;
   if (occurrences > 1) {
     throw new Error('Unable to configure R8: duplicate Expo Record converter keep rules.');
   }
-  if (occurrences === 1) return contents;
-  return `${contents.trimEnd()}\n\n# Preserve Expo Record conversion across R8 optimization.\n${EXPO_RECORD_CONVERTER_KEEP_RULE}\n`;
+  let next = contents;
+  if (occurrences === 0) {
+    next = `${next.trimEnd()}\n\n# Preserve Expo Record conversion across R8 optimization.\n${EXPO_RECORD_CONVERTER_KEEP_RULE}\n`;
+  }
+  const missingArchiveRules = CANTO_ARCHIVE_KEEP_RULES.filter((rule) => !lines.includes(rule));
+  if (missingArchiveRules.length > 0) {
+    next = `${next.trimEnd()}\n\n# Preserve native CantoArchive React Native bridge classes across R8 optimization.\n${missingArchiveRules.join('\n')}\n`;
+  }
+  return next;
 }
 
 function withAndroidReleaseOptimization(config) {

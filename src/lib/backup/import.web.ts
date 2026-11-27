@@ -2,12 +2,19 @@ import JSZip from 'jszip';
 import { base64ByteLength, chunkedContentForByteLength } from '@/lib/storage/attachment-content';
 import {
   assertEncryptedAttachmentCanBeRead,
+  assertJsonEntrySize,
+  validateZipArchiveBounds,
   zipAttachmentByteLength,
   zipAttachmentChunks,
 } from '@/lib/backup/zip-attachment-stream';
-import { generateImportThumbnail } from '@/lib/backup/import-thumbnail';
+import { generateImportThumbnail, IMPORT_THUMBNAIL_MAX_BYTES } from '@/lib/backup/import-thumbnail';
 import type { JournalContent, JournalSettings, Page, Attachment } from 'canto-data';
-import { DEFAULT_JOURNAL_SETTINGS } from 'canto-data';
+import {
+  DEFAULT_JOURNAL_SETTINGS,
+  validateJournal,
+  validateJournalSettings,
+  validatePage,
+} from 'canto-data';
 import { getLocalStore } from '@/hooks/useStorage';
 import {
   aesGcmDecryptBytes,
@@ -19,7 +26,6 @@ import {
 import { deriveKey, LEGACY_KDF_ITERATIONS } from '@/lib/encryption/password';
 import type { ExportManifest } from 'canto-data/format';
 import { parseManifest } from 'canto-data/format';
-import { validateJournal, validateJournalSettings } from 'canto-data';
 import { SCHEMA_VERSION } from 'canto-data/version';
 import { safeJsonParse } from '@/lib/utils/json';
 import { verifyImportedJournal } from './import-verification';
@@ -55,11 +61,13 @@ export async function inspectBackup(zipUri: string): Promise<ImportInfo> {
   const response = await fetch(zipUri);
   const arrayBuffer = await response.arrayBuffer();
   const zip = await JSZip.loadAsync(arrayBuffer);
+  validateZipArchiveBounds(zip);
 
   const manifestFile = zip.file('manifest.json');
   if (!manifestFile) {
     throw new Error('Invalid backup: missing manifest.json');
   }
+  assertJsonEntrySize(manifestFile);
 
   const manifest = parseManifest(await manifestFile.async('string'));
 
@@ -95,10 +103,12 @@ export async function importJournal(
   const response = await fetch(zipUri);
   const arrayBuffer = await response.arrayBuffer();
   const zip = await JSZip.loadAsync(arrayBuffer);
+  validateZipArchiveBounds(zip);
 
   // --- Read manifest ---
   const manifestFile = zip.file('manifest.json');
   if (!manifestFile) throw new Error('Invalid backup: missing manifest.json');
+  assertJsonEntrySize(manifestFile);
   const manifest = parseManifest(await manifestFile.async('string'));
 
   const isEncrypted = manifest.encrypted;
@@ -110,6 +120,7 @@ export async function importJournal(
   }
 
   async function readEntry(entry: JSZip.JSZipObject, label: string): Promise<string> {
+    assertJsonEntrySize(entry);
     if (isEncrypted && derivedKey) {
       try {
         return await aesGcmDecryptBytes(await entry.async('uint8array'), derivedKey);
@@ -163,13 +174,18 @@ export async function importJournal(
 
     for (const pf of pageFiles) {
       throwIfImportAborted(signal);
-      const pageData = safeJsonParse<Page>(
+      const rawPage = safeJsonParse<unknown>(
         await readEntry(pf, `page ${pf.name}`),
         `page:${pf.name}`,
       );
+      const pageData = validatePage(rawPage);
+      const sanitizedThumbnail =
+        pageData.thumbnail && base64ByteLength(pageData.thumbnail) <= IMPORT_THUMBNAIL_MAX_BYTES
+          ? pageData.thumbnail
+          : undefined;
       const newPageId = generateUUID();
       pageIdMap.set(pageData.id, newPageId);
-      pages.push({ ...pageData, id: newPageId });
+      pages.push({ ...pageData, thumbnail: sanitizedThumbnail, id: newPageId });
       current++;
       onProgress?.({ current, total: totalItems, phase: 'pages' });
     }

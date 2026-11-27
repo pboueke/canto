@@ -186,34 +186,39 @@ describe('serializeDeviceKeyWrites mutation queue', () => {
     expect(getPage).toHaveBeenCalled();
   });
 
-  it('a guarded read issued inside an active writer never waits for the rotation waiting on that writer', async () => {
-    const { wrapped, getPage } = makeStore();
+  it('a guarded read issued inside an active writer via `this` never waits for the rotation waiting on that writer', async () => {
     const gate = deferred<void>();
     const order: string[] = [];
     const readEntered = deferred<void>();
 
-    // The writer enters the barrier, blocks on a gate, then performs an
-    // internal read through the wrapped reader method (deletePage -> getPage).
-    const mutation = wrapped.mutate(async () => {
-      order.push('write:start');
-      await gate.promise;
-      const result = await wrapped.getPage(async () => {
-        readEntered.resolve(undefined);
-        order.push('read:ran');
-        return 'page';
-      });
-      order.push(`write:read=${result}`);
+    const getPage = jest.fn(async () => {
+      readEntered.resolve(undefined);
+      order.push('read:ran');
+      return 'page';
     });
+    const rawStore = {
+      async mutate() {
+        order.push('write:start');
+        await gate.promise;
+        const result = await this.getPage();
+        order.push(`write:read=${result}`);
+      },
+      getPage,
+      async reencryptAll() {
+        order.push('rotation:ran');
+      },
+    };
+    const wrapped = serializeDeviceKeyWrites(rawStore);
+
+    // The writer enters the barrier, blocks on a gate, then performs an
+    // internal read through `this.getPage()` (deletePage -> this.getPage).
+    const mutation = wrapped.mutate();
 
     // The rotation starts while the write is already in flight; it must wait
     // for this writer to drain before running its scan.
-    const rotation = wrapped.reencryptAll(async () => {
-      order.push('rotation:ran');
-    });
+    const rotation = wrapped.reencryptAll();
 
-    // Unblock the writer and wait until its internal read completed. This is
-    // the exact point where the pre-fix code deadlocked: the read waited on
-    // rotationWaiters while the rotation waited on the active writer.
+    // Unblock the writer and wait until its internal read completed.
     gate.resolve();
     await readEntered.promise;
     await Promise.all([mutation, rotation]);

@@ -750,14 +750,17 @@ describe('Plan 21.1 Batch 1 — Password, Re-encryption, Modal & Zero-Key E2E', 
       return origGetAttachment(p, k);
     });
 
+    let capturedZipBytes: Uint8Array | undefined;
+    mockShareAsync.mockImplementationOnce(async (uri: string) => {
+      capturedZipBytes = mockFs[mockNormalizePath(uri)] as Uint8Array;
+    });
+
     await exportJournalNative(expJournal, true, exportKey);
     getAttSpy.mockRestore();
 
-    // Verify exported zip was written and its attachment decrypts with the original key (not zeroed!)
-    const exportedKey = Object.keys(mockFs).find((k) => k.endsWith('.canto.zip'));
-    expect(exportedKey).toBeTruthy();
-    const zipBytes = mockFs[exportedKey!] as Uint8Array;
-    const loadedZip = await JSZip.loadAsync(zipBytes);
+    // Verify exported zip was shared with valid encrypted bytes and cleaned up from cache after share
+    expect(capturedZipBytes).toBeInstanceOf(Uint8Array);
+    const loadedZip = await JSZip.loadAsync(capturedZipBytes!);
     const pageEntry = await loadedZip.file('pages/p1.json')!.async('uint8array');
     const decryptedPage = await aesGcmDecryptBytes(pageEntry, exportKeyCopy);
     expect(decryptedPage).toContain('Exported secret');

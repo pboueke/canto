@@ -62,7 +62,12 @@ function syncCantoArchiveSources({ projectRoot, platformProjectRoot, packageName
         `Unable to install CantoArchive: canonical source is missing at ${sourcePath}.`,
       );
     }
-    fs.copyFileSync(sourcePath, path.join(packageDirectory, filename));
+    const sourceContents = fs.readFileSync(sourcePath, 'utf8');
+    const rewritten = sourceContents.replace(
+      /^package\s+[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+/,
+      `package ${packageName}`,
+    );
+    fs.writeFileSync(path.join(packageDirectory, filename), rewritten);
   }
 
   const mainApplication = fs.readFileSync(mainApplicationPath, 'utf8');

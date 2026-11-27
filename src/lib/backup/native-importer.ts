@@ -1,6 +1,11 @@
 import { File, Paths } from 'expo-file-system';
 import type { Attachment, JournalContent, JournalSettings, Page } from 'canto-data';
-import { DEFAULT_JOURNAL_SETTINGS, validateJournal, validateJournalSettings } from 'canto-data';
+import {
+  DEFAULT_JOURNAL_SETTINGS,
+  validateJournal,
+  validateJournalSettings,
+  validatePage,
+} from 'canto-data';
 import { parseManifest } from 'canto-data/format';
 import { SCHEMA_VERSION } from 'canto-data/version';
 import { getLocalStore } from '@/hooks/useStorage';
@@ -19,7 +24,11 @@ import {
   chunkedContentForByteLength,
 } from '@/lib/storage/attachment-content';
 import { nativeAttachmentChunks } from '@/lib/storage/attachment-ingestion';
-import { base64AttachmentChunks, generateImportThumbnailFromChunks } from './import-thumbnail';
+import {
+  base64AttachmentChunks,
+  generateImportThumbnailFromChunks,
+  IMPORT_THUMBNAIL_MAX_BYTES,
+} from './import-thumbnail';
 import { verifyImportedJournal } from './import-verification';
 import { estimateNativeImportDiskUse } from './native-import-estimate';
 import {
@@ -180,7 +189,7 @@ export async function importNativeJournal(
     let current = 0;
     for (const entry of pageEntries) {
       if (signal?.aborted) throw new Error('Backup import cancelled');
-      const page = await readNativeJson<Page>(
+      const rawPage = await readNativeJson<unknown>(
         archive,
         entry.name,
         `page:${entry.name}`,
@@ -188,7 +197,12 @@ export async function importNativeJournal(
         derivedKey,
         signal,
       );
-      pages.push({ ...page, id: generateUUID() });
+      const page = validatePage(rawPage);
+      const sanitizedThumbnail =
+        page.thumbnail && base64ByteLength(page.thumbnail) <= IMPORT_THUMBNAIL_MAX_BYTES
+          ? page.thumbnail
+          : undefined;
+      pages.push({ ...page, thumbnail: sanitizedThumbnail, id: generateUUID() });
       onProgress?.({ current: ++current, total, phase: 'pages' });
     }
 
@@ -206,6 +220,7 @@ export async function importNativeJournal(
       archive.entries,
       attachmentCopies,
       ATTACHMENT_CHUNK_SIZE,
+      manifest.encrypted,
     );
     if (
       !Number.isSafeInteger(estimate.requiredBytes) ||
@@ -366,19 +381,21 @@ export async function importNativeJournal(
           },
       ),
     }));
+    const preservePassword = Boolean(providedKey && (journalData.secure || manifest.encrypted));
+    const hasEncryptedAttachments = finalPages.some((page) =>
+      [...page.images, ...page.files].some((a) => a.encrypted),
+    );
+    const preserveSalt = preservePassword || hasEncryptedAttachments;
     const newJournal: JournalContent = {
       id: newJournalId,
       title,
       icon: journalData.icon,
       date: new Date().toISOString(),
-      secure: Boolean(providedKey && journalData.secure),
-      salt:
-        (providedKey ||
-          finalPages.some((page) => [...page.images, ...page.files].some((a) => a.encrypted))) &&
-        journalData.salt
-          ? journalData.salt
-          : uint8ToBase64(generateSalt(16)),
-      kdfIterations: journalData.kdfIterations ?? LEGACY_KDF_ITERATIONS,
+      secure: preservePassword,
+      salt: preserveSalt && journalData.salt ? journalData.salt : uint8ToBase64(generateSalt(16)),
+      ...(preserveSalt
+        ? { kdfIterations: journalData.kdfIterations ?? LEGACY_KDF_ITERATIONS }
+        : {}),
       pages: finalPages,
       settings,
       schemaVersion: SCHEMA_VERSION,

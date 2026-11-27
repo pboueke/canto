@@ -113,9 +113,13 @@ jest.mock('expo-file-system', () => {
 // Mock expo-sharing
 // ---------------------------------------------------------------------------
 const sharedFiles: string[] = [];
+const sharedArchives: Record<string, string> = {};
 jest.mock('expo-sharing', () => ({
   shareAsync: jest.fn(async (uri: string) => {
     sharedFiles.push(uri);
+    if (filesystem[uri] !== undefined) {
+      sharedArchives[uri] = filesystem[uri];
+    }
   }),
 }));
 
@@ -239,6 +243,7 @@ async function buildZip(opts: {
 beforeEach(() => {
   for (const key of Object.keys(filesystem)) delete filesystem[key];
   for (const key of Object.keys(archiveWriteKinds)) delete archiveWriteKinds[key];
+  for (const key of Object.keys(sharedArchives)) delete sharedArchives[key];
   sharedFiles.length = 0;
   mockStore = createLocalStore(mockCreateEncryption());
   mockGenerateThumbnailFromChunks.mockReset();
@@ -315,10 +320,10 @@ describe('exportJournal', () => {
 
     await exportJournal(journal, false);
 
-    const zipUri = Object.keys(filesystem).find((k) => k.endsWith('.canto.zip'));
+    const zipUri = Object.keys(sharedArchives).find((k) => k.endsWith('.canto.zip'));
     expect(zipUri).toBeDefined();
 
-    const zipBase64 = filesystem[zipUri!];
+    const zipBase64 = sharedArchives[zipUri!];
     const zip = await JSZip.loadAsync(zipBase64, { base64: true });
 
     // Manifest
@@ -351,8 +356,8 @@ describe('exportJournal', () => {
 
     await exportJournal(journal, false);
 
-    const zipUri = Object.keys(filesystem).find((k) => k.endsWith('.canto.zip'))!;
-    const zip = await JSZip.loadAsync(filesystem[zipUri], { base64: true });
+    const zipUri = Object.keys(sharedArchives).find((k) => k.endsWith('.canto.zip'))!;
+    const zip = await JSZip.loadAsync(sharedArchives[zipUri], { base64: true });
     const pageFiles = zip.file(/^pages\//);
     expect(pageFiles).toHaveLength(1);
     const data = JSON.parse(await pageFiles[0].async('string'));
@@ -374,8 +379,8 @@ describe('exportJournal', () => {
 
     await exportJournal(journal, false);
 
-    const zipUri = Object.keys(filesystem).find((k) => k.endsWith('.canto.zip'))!;
-    const zip = await JSZip.loadAsync(filesystem[zipUri], { base64: true });
+    const zipUri = Object.keys(sharedArchives).find((k) => k.endsWith('.canto.zip'))!;
+    const zip = await JSZip.loadAsync(sharedArchives[zipUri], { base64: true });
 
     const attFiles = zip.file(/^attachments\//);
     expect(attFiles).toHaveLength(1);
@@ -394,8 +399,8 @@ describe('exportJournal', () => {
 
     await exportJournal(journal, false);
 
-    const zipUri = Object.keys(filesystem).find((k) => k.endsWith('.canto.zip'))!;
-    const zip = await JSZip.loadAsync(filesystem[zipUri], { base64: true });
+    const zipUri = Object.keys(sharedArchives).find((k) => k.endsWith('.canto.zip'))!;
+    const zip = await JSZip.loadAsync(sharedArchives[zipUri], { base64: true });
     const attFiles = zip.file(/^attachments\//);
     expect(attFiles).toHaveLength(0);
   });
@@ -416,8 +421,8 @@ describe('exportJournal', () => {
 
     await exportJournal(journal, true, key);
 
-    const zipUri = Object.keys(filesystem).find((k) => k.endsWith('.canto.zip'))!;
-    const zip = await JSZip.loadAsync(filesystem[zipUri], { base64: true });
+    const zipUri = Object.keys(sharedArchives).find((k) => k.endsWith('.canto.zip'))!;
+    const zip = await JSZip.loadAsync(sharedArchives[zipUri], { base64: true });
 
     // Manifest should be plaintext and indicate encryption
     const manifest = JSON.parse(await zip.file('manifest.json')!.async('string')) as ExportManifest;
@@ -454,8 +459,8 @@ describe('exportJournal', () => {
 
     await exportJournal(journal, false);
 
-    const zipUri = Object.keys(filesystem).find((k) => k.endsWith('.canto.zip'))!;
-    const zip = await JSZip.loadAsync(filesystem[zipUri], { base64: true });
+    const zipUri = Object.keys(sharedArchives).find((k) => k.endsWith('.canto.zip'))!;
+    const zip = await JSZip.loadAsync(sharedArchives[zipUri], { base64: true });
     const manifest = JSON.parse(await zip.file('manifest.json')!.async('string')) as ExportManifest;
     expect(manifest.encrypted).toBe(false);
     expect(manifest.salt).toBe('somesalt');
@@ -493,7 +498,7 @@ describe('exportJournal', () => {
 
     await exportJournal(journal, false);
 
-    const zipUri = Object.keys(filesystem).find((k) => k.endsWith('.canto.zip'))!;
+    const zipUri = Object.keys(sharedArchives).find((k) => k.endsWith('.canto.zip'))!;
     expect(zipUri).not.toContain('/My Journal');
     expect(zipUri).toContain('My_Journal');
   });
@@ -521,8 +526,8 @@ describe('exportJournal', () => {
 
     await exportJournal(journal, true, key);
 
-    const zipUri = Object.keys(filesystem).find((k) => k.endsWith('.canto.zip'))!;
-    const zip = await JSZip.loadAsync(filesystem[zipUri], { base64: true });
+    const zipUri = Object.keys(sharedArchives).find((k) => k.endsWith('.canto.zip'))!;
+    const zip = await JSZip.loadAsync(sharedArchives[zipUri], { base64: true });
     const attFiles = zip.file(/^attachments\//);
     expect(attFiles).toHaveLength(1);
 
@@ -561,13 +566,13 @@ describe('exportJournal', () => {
 
     await exportJournal(journal, false);
 
-    const zipUri = Object.keys(filesystem).find((k) => k.endsWith('.canto.zip'))!;
-    const zip = await JSZip.loadAsync(filesystem[zipUri], { base64: true });
+    const zipUri = Object.keys(sharedArchives).find((k) => k.endsWith('.canto.zip'))!;
+    const zip = await JSZip.loadAsync(sharedArchives[zipUri], { base64: true });
     const attFiles = zip.file(/^attachments\//);
     expect(attFiles).toHaveLength(1);
   });
 
-  it('overwrites existing ZIP file at the output path', async () => {
+  it('overwrites existing ZIP file at the output path and deletes it after sharing', async () => {
     const journal = makeJournal('j1', { title: 'Overwrite', pages: [] });
     await mockStore.saveJournal(journal);
 
@@ -578,9 +583,11 @@ describe('exportJournal', () => {
 
     await exportJournal(journal, false);
 
-    // The file should now contain new data (not the old placeholder)
-    expect(filesystem[expectedPath]).not.toBe('old-zip-data');
-    expect(filesystem[expectedPath]).toBeTruthy();
+    // The shared archive contains fresh ZIP bytes (not the old placeholder),
+    // and the cache file is deleted once Sharing.shareAsync completes.
+    expect(sharedArchives[expectedPath]).not.toBe('old-zip-data');
+    expect(sharedArchives[expectedPath]).toBeTruthy();
+    expect(filesystem[expectedPath]).toBeUndefined();
   });
 
   it('handles journal with no pages', async () => {
@@ -589,8 +596,8 @@ describe('exportJournal', () => {
 
     await exportJournal(journal, false);
 
-    const zipUri = Object.keys(filesystem).find((k) => k.endsWith('.canto.zip'))!;
-    const zip = await JSZip.loadAsync(filesystem[zipUri], { base64: true });
+    const zipUri = Object.keys(sharedArchives).find((k) => k.endsWith('.canto.zip'))!;
+    const zip = await JSZip.loadAsync(sharedArchives[zipUri], { base64: true });
     expect(zip.file(/^pages\//).length).toBe(0);
     expect(zip.file('manifest.json')).not.toBeNull();
     expect(zip.file('journal.json')).not.toBeNull();
@@ -645,9 +652,9 @@ describe('exportJournal', () => {
 
     await exportJournal(journal, false);
 
-    const zipUri = Object.keys(filesystem).find((key) => key.endsWith('.canto.zip'))!;
+    const zipUri = Object.keys(sharedArchives).find((key) => key.endsWith('.canto.zip'))!;
     expect(archiveWriteKinds[zipUri]).toBe('bytes');
-    const zip = await JSZip.loadAsync(filesystem[zipUri], { base64: true });
+    const zip = await JSZip.loadAsync(sharedArchives[zipUri], { base64: true });
     expect(zip.file('manifest.json')).not.toBeNull();
     expect(sharedFiles).toEqual([zipUri]);
   });
@@ -664,15 +671,18 @@ describe('exportJournal', () => {
     generateAsync.mockRestore();
   });
 
-  it('classifies a native share-sheet rejection as a share error while leaving the archive on disk', async () => {
+  it('classifies a native share-sheet rejection as a share error and removes the temporary archive', async () => {
     const journal = makeJournal('j1', { pages: [makePage('p1')] });
     await mockStore.saveJournal(journal);
     const shareAsync = require('expo-sharing').shareAsync as jest.Mock;
     shareAsync.mockRejectedValueOnce(new Error('No activity found'));
 
     await expect(exportJournal(journal, false)).rejects.toMatchObject({ kind: 'share' });
-    expect(Object.keys(filesystem).filter((k) => k.endsWith('.canto.zip'))).toHaveLength(1);
-    shareAsync.mockResolvedValue(undefined);
+    expect(Object.keys(filesystem).filter((k) => k.endsWith('.canto.zip'))).toHaveLength(0);
+    shareAsync.mockImplementation(async (uri: string) => {
+      sharedFiles.push(uri);
+      if (filesystem[uri] !== undefined) sharedArchives[uri] = filesystem[uri];
+    });
   });
 });
 
@@ -1747,9 +1757,9 @@ describe('export → import round-trip', () => {
 
     await exportJournal(journal, false);
 
-    const zipUri = Object.keys(filesystem).find((k) => k.endsWith('.canto.zip'))!;
+    const zipUri = Object.keys(sharedArchives).find((k) => k.endsWith('.canto.zip'))!;
     const importUri = '/mock-cache/roundtrip.zip';
-    filesystem[importUri] = filesystem[zipUri];
+    filesystem[importUri] = sharedArchives[zipUri];
 
     const result = await importJournal(importUri, 'Round Trip Imported');
 
@@ -1785,9 +1795,9 @@ describe('export → import round-trip', () => {
 
     await exportJournal(journal, true, key);
 
-    const zipUri = Object.keys(filesystem).find((k) => k.endsWith('.canto.zip'))!;
+    const zipUri = Object.keys(sharedArchives).find((k) => k.endsWith('.canto.zip'))!;
     const importUri = '/mock-cache/encrypted-rt.zip';
-    filesystem[importUri] = filesystem[zipUri];
+    filesystem[importUri] = sharedArchives[zipUri];
 
     const result = await importJournal(importUri, 'Decrypted Copy', key);
 
@@ -1812,9 +1822,9 @@ describe('export → import round-trip', () => {
 
     await exportJournal(journal, false);
 
-    const zipUri = Object.keys(filesystem).find((k) => k.endsWith('.canto.zip'))!;
+    const zipUri = Object.keys(sharedArchives).find((k) => k.endsWith('.canto.zip'))!;
     const importUri = '/mock-cache/metadata-rt.zip';
-    filesystem[importUri] = filesystem[zipUri];
+    filesystem[importUri] = sharedArchives[zipUri];
 
     const result = await importJournal(importUri, 'Metadata RT');
     const loaded = await mockStore.getJournal(result.journalId);
@@ -1860,8 +1870,8 @@ describe('export → import round-trip', () => {
     await exportJournal(journal, false, key);
 
     // Inspect the ZIP to verify page data has encrypted: true
-    const zipUri = Object.keys(filesystem).find((k) => k.endsWith('.canto.zip'))!;
-    const zip = await JSZip.loadAsync(filesystem[zipUri], { base64: true });
+    const zipUri = Object.keys(sharedArchives).find((k) => k.endsWith('.canto.zip'))!;
+    const zip = await JSZip.loadAsync(sharedArchives[zipUri], { base64: true });
     const pageInZip = JSON.parse(await zip.file(/^pages\//)[0].async('string'));
     const encInZip = pageInZip.images.find((a: Attachment) => a.name === 'secret.jpg');
     const plainInZip = pageInZip.images.find((a: Attachment) => a.name === 'photo.jpg');
@@ -1870,7 +1880,7 @@ describe('export → import round-trip', () => {
 
     // Import with key
     const importUri = '/mock-cache/mixed-rt.zip';
-    filesystem[importUri] = filesystem[zipUri];
+    filesystem[importUri] = sharedArchives[zipUri];
     const result = await importJournal(importUri, 'Imported Mixed', key);
 
     const loaded = await mockStore.getJournal(result.journalId, key);
