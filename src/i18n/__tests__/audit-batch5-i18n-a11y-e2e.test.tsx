@@ -176,4 +176,13 @@ describe('Plan 21.5 Batch 5 — i18n & accessibility', () => {
     await waitFor(() => expect(screen.getByText(pt.help.changelogLoadError)).toBeTruthy());
     expect(screen.queryByText('Failed to load changelog')).toBeNull();
   });
+
+  // Plan 21.7 item 4: "About Canto" was hardcoded English (missed in 21.5).
+  it.each(Object.keys(dictionaries) as LangCode[])('the About link is translated (%s)', (lang) => {
+    const screen = render(wrap(<InfoBox />, lang));
+    const label = dictionaries[lang].help.about;
+    expect(label).toEqual(expect.stringContaining('Canto'));
+    expect(screen.getByText(label)).toBeTruthy();
+    if (lang !== 'en') expect(screen.queryByText('About Canto')).toBeNull();
+  });
 });

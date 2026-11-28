@@ -350,6 +350,7 @@ export interface Dictionary {
     body: string;
     linkText: string;
     changelogLoadError: string;
+    about: string;
   };
   changelog: {
     title: string;
@@ -754,6 +755,7 @@ const en: Dictionary = {
     body: 'If you need help or want to report a bug, please visit the Canto project page on GitHub.',
     linkText: 'Open GitHub Issues',
     changelogLoadError: 'Failed to load changelog',
+    about: 'About Canto',
   },
   changelog: {
     title: 'Changelog',
@@ -1168,6 +1170,7 @@ const pt: Dictionary = {
     body: 'Se você precisa de ajuda ou deseja relatar um erro, visite a página do projeto Canto no GitHub.',
     linkText: 'Abrir GitHub Issues',
     changelogLoadError: 'Não foi possível carregar o histórico de alterações',
+    about: 'Sobre o Canto',
   },
   changelog: {
     title: 'Changelog',
@@ -1589,6 +1592,7 @@ const es: Dictionary = {
     body: 'Si necesitas ayuda o deseas reportar un error, visita la página del proyecto Canto en GitHub.',
     linkText: 'Abrir GitHub Issues',
     changelogLoadError: 'No se pudo cargar el registro de cambios',
+    about: 'Acerca de Canto',
   },
   changelog: {
     title: 'Changelog',
@@ -2009,6 +2013,7 @@ const de: Dictionary = {
     body: 'Wenn Sie Hilfe benötigen oder einen Fehler melden möchten, besuchen Sie die Canto-Projektseite auf GitHub.',
     linkText: 'GitHub Issues öffnen',
     changelogLoadError: 'Änderungsprotokoll konnte nicht geladen werden',
+    about: 'Über Canto',
   },
   changelog: {
     title: 'Changelog',
@@ -2429,6 +2434,7 @@ const fr: Dictionary = {
     body: "Si vous avez besoin d'aide ou souhaitez signaler un bug, visitez la page du projet Canto sur GitHub.",
     linkText: 'Ouvrir GitHub Issues',
     changelogLoadError: 'Impossible de charger le journal des modifications',
+    about: 'À propos de Canto',
   },
   changelog: {
     title: 'Changelog',
@@ -2848,6 +2854,7 @@ const ru: Dictionary = {
     body: 'Если вам нужна помощь или вы хотите сообщить об ошибке, посетите страницу проекта Canto на GitHub.',
     linkText: 'Открыть GitHub Issues',
     changelogLoadError: 'Не удалось загрузить список изменений',
+    about: 'О Canto',
   },
   changelog: {
     title: 'Changelog',
@@ -3246,6 +3253,7 @@ const zh: Dictionary = {
     body: '如果您需要帮助或想要报告错误，请访问 GitHub 上的 Canto 项目页面。',
     linkText: '打开 GitHub Issues',
     changelogLoadError: '无法加载更新日志',
+    about: '关于 Canto',
   },
   changelog: {
     title: '更新日志',
@@ -3657,6 +3665,7 @@ const it: Dictionary = {
     body: 'Se hai bisogno di aiuto o vuoi segnalare un bug, visita la pagina del progetto Canto su GitHub.',
     linkText: 'Apri GitHub Issues',
     changelogLoadError: 'Impossibile caricare il registro delle modifiche',
+    about: 'Informazioni su Canto',
   },
   changelog: {
     title: 'Changelog',

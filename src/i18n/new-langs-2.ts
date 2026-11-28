@@ -358,6 +358,7 @@ export const pl: Dictionary = {
     body: 'Jeśli potrzebujesz pomocy lub chcesz zgłosić błąd, odwiedź stronę projektu Canto na GitHubie.',
     linkText: 'Otwórz zgłoszenia na GitHubie',
     changelogLoadError: 'Nie udało się wczytać listy zmian',
+    about: 'O Canto',
   },
   changelog: {
     title: 'Dziennik zmian',
@@ -773,6 +774,7 @@ export const sv: Dictionary = {
     body: 'Om du behöver hjälp eller vill rapportera en bugg, besök Cantos projektsida på GitHub.',
     linkText: 'Öppna GitHub Issues',
     changelogLoadError: 'Det gick inte att läsa in ändringsloggen',
+    about: 'Om Canto',
   },
   changelog: {
     title: 'Ändringslogg',
@@ -1188,6 +1190,7 @@ export const vi: Dictionary = {
     body: 'Nếu bạn cần trợ giúp hoặc muốn báo lỗi, vui lòng truy cập trang dự án Canto trên GitHub.',
     linkText: 'Mở GitHub Issues',
     changelogLoadError: 'Không thể tải nhật ký thay đổi',
+    about: 'Giới thiệu về Canto',
   },
   changelog: {
     title: 'Nhật ký thay đổi',
@@ -1594,6 +1597,7 @@ export const th: Dictionary = {
     body: 'หากคุณต้องการความช่วยเหลือหรือต้องการรายงานข้อผิดพลาด กรุณาเยี่ยมชมหน้าโครงการ Canto บน GitHub',
     linkText: 'เปิด GitHub Issues',
     changelogLoadError: 'ไม่สามารถโหลดบันทึกการเปลี่ยนแปลงได้',
+    about: 'เกี่ยวกับ Canto',
   },
   changelog: {
     title: 'บันทึกการเปลี่ยนแปลง',
@@ -2006,6 +2010,7 @@ export const id: Dictionary = {
     body: 'Jika Anda membutuhkan bantuan atau ingin melaporkan bug, silakan kunjungi halaman proyek Canto di GitHub.',
     linkText: 'Buka GitHub Issues',
     changelogLoadError: 'Gagal memuat catatan perubahan',
+    about: 'Tentang Canto',
   },
   changelog: {
     title: 'Catatan Perubahan',
@@ -2421,6 +2426,7 @@ export const uk: Dictionary = {
     body: 'Якщо вам потрібна допомога або ви хочете повідомити про помилку, відвідайте сторінку проєкту Canto на GitHub.',
     linkText: 'Відкрити GitHub Issues',
     changelogLoadError: 'Не вдалося завантажити список змін',
+    about: 'Про Canto',
   },
   changelog: {
     title: 'Журнал змін',

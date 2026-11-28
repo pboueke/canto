@@ -357,6 +357,7 @@ export const ja: Dictionary = {
     body: 'ヘルプが必要な場合やバグを報告したい場合は、GitHubのCantoプロジェクトページをご覧ください。',
     linkText: 'GitHub Issuesを開く',
     changelogLoadError: '変更履歴を読み込めませんでした',
+    about: 'Canto について',
   },
   changelog: {
     title: '変更履歴',
@@ -767,6 +768,7 @@ export const ko: Dictionary = {
     body: '도움이 필요하거나 버그를 신고하려면 GitHub의 Canto 프로젝트 페이지를 방문해 주세요.',
     linkText: 'GitHub Issues 열기',
     changelogLoadError: '변경 내역을 불러오지 못했습니다',
+    about: 'Canto 정보',
   },
   changelog: {
     title: '변경 이력',
@@ -1171,6 +1173,7 @@ export const ar: Dictionary = {
     body: 'إذا كنت بحاجة إلى مساعدة أو تريد الإبلاغ عن خطأ، يرجى زيارة صفحة مشروع Canto على GitHub.',
     linkText: 'فتح GitHub Issues',
     changelogLoadError: 'تعذّر تحميل سجل التغييرات',
+    about: 'حول Canto',
   },
   changelog: {
     title: 'سجل التغييرات',
@@ -1581,6 +1584,7 @@ export const hi: Dictionary = {
     body: 'यदि आपको सहायता चाहिए या कोई बग रिपोर्ट करना है, तो कृपया GitHub पर Canto प्रोजेक्ट पेज पर जाएँ।',
     linkText: 'GitHub Issues खोलें',
     changelogLoadError: 'परिवर्तन लॉग लोड नहीं हो सका',
+    about: 'Canto के बारे में',
   },
   changelog: {
     title: 'परिवर्तन लॉग',
@@ -1993,6 +1997,7 @@ export const tr: Dictionary = {
     body: "Yardıma ihtiyacınız varsa veya bir hata bildirmek istiyorsanız, lütfen GitHub'daki Canto proje sayfasını ziyaret edin.",
     linkText: "GitHub Issues'ı Aç",
     changelogLoadError: 'Değişiklik günlüğü yüklenemedi',
+    about: 'Canto hakkında',
   },
   changelog: {
     title: 'Değişiklik Günlüğü',
@@ -2407,6 +2412,7 @@ export const nl: Dictionary = {
     body: 'Als u hulp nodig heeft of een bug wilt melden, bezoek dan de Canto-projectpagina op GitHub.',
     linkText: 'GitHub Issues openen',
     changelogLoadError: 'Wijzigingslog kon niet worden geladen',
+    about: 'Over Canto',
   },
   changelog: {
     title: 'Changelog',

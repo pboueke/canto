@@ -101,7 +101,7 @@ export function InfoBox({ devUnlocked }: InfoBoxProps) {
         <Text
           style={[styles.link, { color: theme.colors.primary, fontFamily: theme.fonts.regular }]}
         >
-          About Canto
+          {t.help.about}
         </Text>
       </Pressable>
 
