@@ -1,7 +1,7 @@
 import { createContext, useContext, useCallback, useRef, useEffect } from 'react';
 import type { ReactNode } from 'react';
 import { AppState, Platform } from 'react-native';
-import { deriveKey, LEGACY_KDF_ITERATIONS } from '@/lib/encryption/password';
+import { deriveKey, journalKdfIterations } from '@/lib/encryption/password';
 import { base64ToUint8, releaseAndZeroAesKey } from '@/lib/encryption/utils';
 import {
   purgeAttachmentDisplayCache,
@@ -160,7 +160,7 @@ export function JournalKeyProvider({ children }: { children: ReactNode }) {
   const deriveAndCache = useCallback(
     async (journalId: string, password: string, saltBase64: string, iterations?: number) => {
       const salt = base64ToUint8(saltBase64);
-      const key = await deriveKey(password, salt, iterations ?? LEGACY_KDF_ITERATIONS);
+      const key = await deriveKey(password, salt, journalKdfIterations(iterations));
       const prev = keysRef.current.get(journalId);
       bumpEpoch(journalId);
       keysRef.current.set(journalId, key);

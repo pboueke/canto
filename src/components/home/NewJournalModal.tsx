@@ -15,7 +15,11 @@ import { useTheme } from '@/hooks/useTheme';
 import { useI18n } from '@/hooks/useI18n';
 import { ThemePickerModal } from '@/components/home/ThemePickerModal';
 import { isBiometricAvailable } from '@/lib/biometric';
-import { DEFAULT_KDF_ITERATIONS, LEGACY_KDF_ITERATIONS } from '@/lib/encryption/password';
+import {
+  DEFAULT_KDF_ITERATIONS,
+  journalKdfIterations,
+  LEGACY_KDF_ITERATIONS,
+} from '@/lib/encryption/password';
 import { deriveKey } from '@/lib/encryption/password';
 import { aesGcmDecrypt, base64ToUint8, releaseAndZeroAesKey } from '@/lib/encryption/utils';
 import { type ThemeName, themes } from '@/styles/themes';
@@ -285,7 +289,7 @@ export function NewJournalModal({
       // Derive sync key from salt
       if (!remote.salt) throw new Error('Journal has no salt — cannot decrypt');
       const saltBytes = base64ToUint8(remote.salt);
-      const iterations = remote.kdfIterations ?? LEGACY_KDF_ITERATIONS;
+      const iterations = journalKdfIterations(remote.kdfIterations);
       syncKey = await deriveKey(password, saltBytes, iterations);
       const activeSyncKey = syncKey;
 

@@ -5,7 +5,7 @@ import {
   JournalKeyProvider,
   useJournalKeys,
 } from '@/contexts/JournalKeyContext';
-import { deriveKey, LEGACY_KDF_ITERATIONS } from '@/lib/encryption/password';
+import { deriveKey, DEFAULT_KDF_ITERATIONS } from '@/lib/encryption/password';
 
 const mockPurgeAttachmentDisplayCache = jest.fn();
 const mockPurgeEncryptedAttachmentDisplayCache = jest.fn();
@@ -70,7 +70,7 @@ describe('JournalKeyContext', () => {
     expect(cached).toBe(derived!);
   });
 
-  it('deriveAndCache defaults to LEGACY_KDF_ITERATIONS when iterations are omitted', async () => {
+  it('deriveAndCache defaults to DEFAULT_KDF_ITERATIONS when iterations are omitted', async () => {
     const { result } = renderHook(() => useJournalKeys(), { wrapper });
 
     let keyDefault: Uint8Array;
@@ -83,7 +83,7 @@ describe('JournalKeyContext', () => {
         'j3b',
         'password',
         SALT_B64,
-        LEGACY_KDF_ITERATIONS,
+        DEFAULT_KDF_ITERATIONS,
       );
     });
 

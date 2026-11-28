@@ -708,9 +708,9 @@ describe('SyncManager', () => {
   });
 
   describe('syncKey derivation iterations', () => {
-    it('uses LEGACY_KDF_ITERATIONS when journal.kdfIterations is undefined', async () => {
+    it('uses DEFAULT_KDF_ITERATIONS when journal.kdfIterations is undefined', async () => {
       const { deriveKey } = require('../encryption/password');
-      const { LEGACY_KDF_ITERATIONS } = jest.requireActual('../encryption/password');
+      const { DEFAULT_KDF_ITERATIONS } = jest.requireActual('../encryption/password');
       const journal = makeJournal([]);
       // kdfIterations is undefined on this journal
       expect(journal.kdfIterations).toBeUndefined();
@@ -720,7 +720,7 @@ describe('SyncManager', () => {
 
       await manager.syncJournal('j1', 'token');
 
-      expect(deriveKey).toHaveBeenCalledWith('', expect.any(Uint8Array), LEGACY_KDF_ITERATIONS);
+      expect(deriveKey).toHaveBeenCalledWith('', expect.any(Uint8Array), DEFAULT_KDF_ITERATIONS);
     });
 
     it('uses journal.kdfIterations when present', async () => {

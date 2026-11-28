@@ -24,11 +24,7 @@ import {
   tryLoadJournal,
   verifyJournalKey,
 } from '@/hooks/useStorage';
-import {
-  deriveKey,
-  DEFAULT_KDF_ITERATIONS,
-  LEGACY_KDF_ITERATIONS,
-} from '@/lib/encryption/password';
+import { deriveKey, DEFAULT_KDF_ITERATIONS, journalKdfIterations } from '@/lib/encryption/password';
 import { createUnlockRateLimiter } from '@/lib/encryption/ratelimit';
 import { base64ToUint8, releaseAndZeroAesKey } from '@/lib/encryption/utils';
 import { useJournalKeys } from '@/contexts/JournalKeyContext';
@@ -186,7 +182,7 @@ export function JournalSettings({
         const trialKey = await deriveKey(
           password,
           base64ToUint8(journal.salt),
-          journal.kdfIterations ?? LEGACY_KDF_ITERATIONS,
+          journalKdfIterations(journal.kdfIterations),
         );
         let verdict: Awaited<ReturnType<typeof verifyJournalKey>>;
         try {
@@ -256,7 +252,7 @@ export function JournalSettings({
           const trialKey = await deriveKey(
             currentPwd,
             base64ToUint8(journal.salt),
-            journal.kdfIterations ?? LEGACY_KDF_ITERATIONS,
+            journalKdfIterations(journal.kdfIterations),
           );
           let verdict: Awaited<ReturnType<typeof verifyJournalKey>>;
           try {
