@@ -284,3 +284,65 @@ describe('GoogleAuthContext default (no provider)', () => {
     result.current.setRetentionDays(30);
   });
 });
+
+// Plan 21.7 item 8: sign-in failures (e.g. DEVELOPER_ERROR, code 10, when the
+// app's package/SHA-1 isn't registered) were only logged, so sign-in looked
+// like it did nothing. signIn now reports the outcome to the caller.
+describe('GoogleAuthContext (native) sign-in outcome', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockGoogleSignin.signInSilently.mockRejectedValue({ code: 'SIGN_IN_REQUIRED' });
+    mockGoogleSignin.hasPlayServices.mockResolvedValue(true);
+    jest.spyOn(console, 'error').mockImplementation();
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  async function signInWith(setup: () => void) {
+    setup();
+    const { result } = renderHook(() => useGoogleAuth(), { wrapper });
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+    let outcome: unknown;
+    await act(async () => {
+      outcome = await result.current.signIn();
+    });
+    return outcome;
+  }
+
+  it('reports a failure with its code', async () => {
+    const outcome = await signInWith(() =>
+      mockGoogleSignin.signIn.mockRejectedValue(
+        Object.assign(new Error('DEVELOPER_ERROR'), { code: '10' }),
+      ),
+    );
+    expect(outcome).toEqual({ status: 'error', code: '10' });
+  });
+
+  it('reports an error without a code as unknown', async () => {
+    const outcome = await signInWith(() =>
+      mockGoogleSignin.signIn.mockRejectedValue(new Error('boom')),
+    );
+    expect(outcome).toEqual({ status: 'error', code: 'unknown' });
+  });
+
+  it('treats a cancelled sign-in (thrown or returned) as silent', async () => {
+    expect(
+      await signInWith(() =>
+        mockGoogleSignin.signIn.mockRejectedValue({ code: 'SIGN_IN_CANCELLED' }),
+      ),
+    ).toEqual({ status: 'cancelled' });
+    expect(
+      await signInWith(() => mockGoogleSignin.signIn.mockResolvedValue({ type: 'cancelled' })),
+    ).toEqual({ status: 'cancelled' });
+  });
+
+  it('reports success', async () => {
+    mockGoogleSignin.getTokens.mockResolvedValue({ accessToken: 'tok' });
+    const outcome = await signInWith(() =>
+      mockGoogleSignin.signIn.mockResolvedValue({
+        type: 'success',
+        data: { user: { email: 'a@b.c', name: 'A', photo: null } },
+      }),
+    );
+    expect(outcome).toEqual({ status: 'success' });
+  });
+});

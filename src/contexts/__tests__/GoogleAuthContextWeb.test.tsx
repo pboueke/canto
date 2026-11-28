@@ -93,7 +93,10 @@ describe('GoogleAuthContext.web', () => {
   it('signIn does not throw when request is null', async () => {
     const { result } = renderHook(() => useGoogleAuth(), { wrapper });
     await act(async () => {
-      await expect(result.current.signIn()).resolves.toBeUndefined();
+      await expect(result.current.signIn()).resolves.toEqual({
+        status: 'error',
+        code: 'not-ready',
+      });
     });
   });
 
@@ -626,5 +629,75 @@ describe('GoogleAuthContext.web — default context (no provider)', () => {
     await result.current.signIn();
     await result.current.signOut();
     result.current.setRetentionDays(30);
+  });
+});
+
+// Plan 21.7 item 8 (web): an OAuth error result or a thrown prompt (e.g. a
+// blocked popup) is reported; closing the popup stays silent.
+describe('GoogleAuthContext.web sign-in outcome', () => {
+  beforeEach(() => {
+    storageMap.clear();
+    mockResponse = null;
+    mockRequest = { url: 'https://auth.google.com' };
+    mockFetch.mockReset();
+  });
+
+  async function signInWith(prompt: jest.Mock) {
+    mockPromptAsync = prompt;
+    const { result } = renderHook(() => useGoogleAuth(), { wrapper });
+    await act(async () => {});
+    let outcome: unknown;
+    await act(async () => {
+      outcome = await result.current.signIn();
+    });
+    return outcome;
+  }
+
+  it('reports an OAuth error result with its code', async () => {
+    const outcome = await signInWith(
+      jest.fn().mockResolvedValue({
+        type: 'error',
+        error: { code: 'access_denied' },
+        params: { error: 'access_denied' },
+      }),
+    );
+    expect(outcome).toEqual({ status: 'error', code: 'access_denied' });
+  });
+
+  it('falls back to the error param when the result has no error object', async () => {
+    const outcome = await signInWith(
+      jest
+        .fn()
+        .mockResolvedValue({ type: 'error', error: null, params: { error: 'invalid_client' } }),
+    );
+    expect(outcome).toEqual({ status: 'error', code: 'invalid_client' });
+  });
+
+  it('reports a thrown prompt (blocked popup) as an error', async () => {
+    const outcome = await signInWith(
+      jest
+        .fn()
+        .mockRejectedValue(Object.assign(new Error('blocked'), { code: 'ERR_POPUP_BLOCKED' })),
+    );
+    expect(outcome).toEqual({ status: 'error', code: 'ERR_POPUP_BLOCKED' });
+  });
+
+  it.each(['dismiss', 'cancel', 'locked'])('treats %s as silent', async (type) => {
+    expect(await signInWith(jest.fn().mockResolvedValue({ type }))).toEqual({
+      status: 'cancelled',
+    });
+  });
+
+  it('reports success when the popup returns a token', async () => {
+    expect(
+      await signInWith(
+        jest.fn().mockResolvedValue({ type: 'success', authentication: { accessToken: 't' } }),
+      ),
+    ).toEqual({ status: 'success' });
+  });
+
+  it('reports an unavailable request as an error instead of doing nothing', async () => {
+    mockRequest = null;
+    expect(await signInWith(jest.fn())).toEqual({ status: 'error', code: 'not-ready' });
   });
 });

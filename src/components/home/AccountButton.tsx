@@ -23,6 +23,7 @@ import type { RemoteJournalMeta } from '@/lib/sync';
 import type { SyncProvider } from '@/lib/sync/types';
 import { webModalContent } from '@/styles/web';
 import { PrivacyShield } from '@/components/common/PrivacyShield';
+import { notify } from '@/lib/dialogs';
 
 const PROVIDER_LABELS: Record<SyncProvider, string> = {
   gdrive: 'Google',
@@ -67,7 +68,9 @@ export function AccountButton() {
   async function handleProviderSelect(_selectedProvider: SyncProvider) {
     setShowProviderModal(false);
     // Currently only gdrive is supported — trigger Google sign-in
-    await signIn();
+    const result = await signIn();
+    // Cancelling stays quiet; a failure must not look like nothing happened.
+    if (result?.status === 'error') notify(t.sync.signInFailed.replace('{code}', result.code));
   }
 
   if (!isSignedIn) {

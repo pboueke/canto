@@ -298,6 +298,7 @@ export interface Dictionary {
     neverSynced: string;
     notConfigured: string;
     signInToGoogle: string;
+    signInFailed: string;
     signedInAs: string;
     signOut: string;
     importFromCloud: string;
@@ -689,6 +690,7 @@ const en: Dictionary = {
     neverSynced: 'Never synced',
     notConfigured: 'Not configured',
     signInToGoogle: 'Sign in to Google',
+    signInFailed: 'Google sign-in failed (error {code}). Please try again.',
     signedInAs: 'Signed in as',
     signOut: 'Sign out',
     importFromCloud: 'Import from Google Drive',
@@ -1106,6 +1108,7 @@ const pt: Dictionary = {
     neverSynced: 'Nunca sincronizado',
     notConfigured: 'Não configurado',
     signInToGoogle: 'Entrar com Google',
+    signInFailed: 'Falha ao entrar com o Google (erro {code}). Tente novamente.',
     signedInAs: 'Conectado como',
     signOut: 'Sair',
     importFromCloud: 'Importar do Google Drive',
@@ -1530,6 +1533,7 @@ const es: Dictionary = {
     neverSynced: 'Nunca sincronizado',
     notConfigured: 'No configurado',
     signInToGoogle: 'Iniciar sesión con Google',
+    signInFailed: 'Error al iniciar sesión con Google (error {code}). Inténtelo de nuevo.',
     signedInAs: 'Conectado como',
     signOut: 'Cerrar sesión',
     importFromCloud: 'Importar desde Google Drive',
@@ -1953,6 +1957,7 @@ const de: Dictionary = {
     neverSynced: 'Nie synchronisiert',
     notConfigured: 'Nicht konfiguriert',
     signInToGoogle: 'Mit Google anmelden',
+    signInFailed: 'Google-Anmeldung fehlgeschlagen (Fehler {code}). Bitte erneut versuchen.',
     signedInAs: 'Angemeldet als',
     signOut: 'Abmelden',
     importFromCloud: 'Von Google Drive importieren',
@@ -2376,6 +2381,7 @@ const fr: Dictionary = {
     neverSynced: 'Jamais synchronisé',
     notConfigured: 'Non configuré',
     signInToGoogle: 'Se connecter à Google',
+    signInFailed: 'Échec de la connexion à Google (erreur {code}). Veuillez réessayer.',
     signedInAs: 'Connecté en tant que',
     signOut: 'Se déconnecter',
     importFromCloud: 'Importer depuis Google Drive',
@@ -2798,6 +2804,7 @@ const ru: Dictionary = {
     neverSynced: 'Никогда не синхронизировалось',
     notConfigured: 'Не настроено',
     signInToGoogle: 'Войти через Google',
+    signInFailed: 'Не удалось войти через Google (ошибка {code}). Попробуйте ещё раз.',
     signedInAs: 'Вы вошли как',
     signOut: 'Выйти',
     importFromCloud: 'Импортировать из Google Drive',
@@ -3201,6 +3208,7 @@ const zh: Dictionary = {
     neverSynced: '从未同步',
     notConfigured: '未配置',
     signInToGoogle: '登录Google',
+    signInFailed: 'Google 登录失败（错误 {code}）。请重试。',
     signedInAs: '已登录为',
     signOut: '退出登录',
     importFromCloud: '从Google Drive导入',
@@ -3613,6 +3621,7 @@ const it: Dictionary = {
     neverSynced: 'Mai sincronizzato',
     notConfigured: 'Non configurato',
     signInToGoogle: 'Accedi con Google',
+    signInFailed: 'Accesso con Google non riuscito (errore {code}). Riprova.',
     signedInAs: 'Connesso come',
     signOut: 'Esci',
     importFromCloud: 'Importa da Google Drive',

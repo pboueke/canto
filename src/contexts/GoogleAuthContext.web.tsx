@@ -4,6 +4,9 @@ import type { AuthSessionResult } from 'expo-auth-session';
 import * as Google from 'expo-auth-session/providers/google';
 import * as WebBrowser from 'expo-web-browser';
 import { GOOGLE_CREDENTIALS } from '../../google-credentials';
+import { signInErrorCode, type SignInResult } from '@/lib/signInResult';
+
+export type { SignInResult } from '@/lib/signInResult';
 
 WebBrowser.maybeCompleteAuthSession();
 
@@ -33,7 +36,7 @@ interface GoogleAuthState {
   refreshAccessToken: () => Promise<string | null>;
   isSignedIn: boolean;
   isLoading: boolean;
-  signIn: () => Promise<void>;
+  signIn: () => Promise<SignInResult>;
   signOut: () => Promise<void>;
   retentionDays: RetentionDays;
   setRetentionDays: (days: RetentionDays) => void;
@@ -65,7 +68,7 @@ const GoogleAuthCtx = createContext<GoogleAuthState>({
   refreshAccessToken: async () => null,
   isSignedIn: false,
   isLoading: true,
-  signIn: async () => {},
+  signIn: async () => ({ status: 'error', code: 'not-ready' }),
   signOut: async () => {},
   retentionDays: 7,
   setRetentionDays: () => {},
@@ -278,9 +281,27 @@ export function GoogleAuthProvider({ children }: { children: ReactNode }) {
     return refreshAccessToken();
   }, [refreshAccessToken]);
 
-  const signIn = useCallback(async () => {
-    if (!request) return;
-    await promptAsync();
+  const signIn = useCallback(async (): Promise<SignInResult> => {
+    // The auth request loads asynchronously; a tap before then can't open Google.
+    if (!request) return { status: 'error', code: 'not-ready' };
+    try {
+      const result = await promptAsync();
+      if (result.type === 'success') return { status: 'success' };
+      if (result.type === 'error') {
+        const code =
+          signInErrorCode(result.error) !== 'unknown'
+            ? signInErrorCode(result.error)
+            : (result.params?.error ?? 'unknown');
+        console.error('[Canto] Sign-in error:', result.error ?? result.params);
+        return { status: 'error', code };
+      }
+      // dismiss / cancel / locked: the user closed the popup or one is already open.
+      return { status: 'cancelled' };
+    } catch (error: unknown) {
+      // e.g. the browser blocked the popup.
+      console.error('[Canto] Sign-in error:', error);
+      return { status: 'error', code: signInErrorCode(error) };
+    }
   }, [request, promptAsync]);
 
   const signOut = useCallback(async () => {

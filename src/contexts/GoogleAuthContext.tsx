@@ -7,6 +7,9 @@ import {
   statusCodes,
 } from '@react-native-google-signin/google-signin';
 import { GOOGLE_CREDENTIALS } from '../../google-credentials';
+import { signInErrorCode, type SignInResult } from '@/lib/signInResult';
+
+export type { SignInResult } from '@/lib/signInResult';
 
 const SCOPES = [
   'https://www.googleapis.com/auth/drive.appdata',
@@ -30,7 +33,7 @@ interface GoogleAuthState {
   refreshAccessToken: () => Promise<string | null>;
   isSignedIn: boolean;
   isLoading: boolean;
-  signIn: () => Promise<void>;
+  signIn: () => Promise<SignInResult>;
   signOut: () => Promise<void>;
   /** Web only — session retention period. No-op on native. */
   retentionDays: RetentionDays;
@@ -44,7 +47,7 @@ const GoogleAuthCtx = createContext<GoogleAuthState>({
   refreshAccessToken: async () => null,
   isSignedIn: false,
   isLoading: true,
-  signIn: async () => {},
+  signIn: async () => ({ status: 'error', code: 'not-ready' }),
   signOut: async () => {},
   retentionDays: 7,
   setRetentionDays: () => {},
@@ -134,26 +137,23 @@ export function GoogleAuthProvider({ children }: { children: ReactNode }) {
     })();
   }, [getAccessToken, setUserFromSignIn]);
 
-  const signIn = useCallback(async () => {
-    if (!hasValidCredentials) return;
+  const signIn = useCallback(async (): Promise<SignInResult> => {
+    if (!hasValidCredentials) return { status: 'error', code: 'not-configured' };
     try {
       await GoogleSignin.hasPlayServices();
       const response = await GoogleSignin.signIn();
       if (isSuccessResponse(response)) {
         setUserFromSignIn(response.data);
         await getAccessToken();
+        return { status: 'success' };
       }
+      // The user closed the account picker.
+      return { status: 'cancelled' };
     } catch (error: unknown) {
-      if (
-        typeof error === 'object' &&
-        error !== null &&
-        'code' in error &&
-        (error as { code: string }).code === statusCodes.SIGN_IN_CANCELLED
-      ) {
-        // User cancelled — no-op
-      } else {
-        console.error('[Canto] Sign-in error:', error);
-      }
+      const code = signInErrorCode(error);
+      if (code === statusCodes.SIGN_IN_CANCELLED) return { status: 'cancelled' };
+      console.error('[Canto] Sign-in error:', error);
+      return { status: 'error', code };
     }
   }, [getAccessToken, setUserFromSignIn]);
 

@@ -67,6 +67,16 @@ export function SyncModal({
   const { saveJournalMetadata } = useSaveJournal();
 
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [signInError, setSignInError] = useState<string | null>(null);
+
+  const handleSignIn = useCallback(async () => {
+    setSignInError(null);
+    const result = await signIn();
+    // Cancelling stays quiet; a failure must not look like nothing happened.
+    if (result?.status === 'error') {
+      setSignInError(t.sync.signInFailed.replace('{code}', result.code));
+    }
+  }, [signIn, t]);
 
   const isSyncEnabled = journal.settings.syncProvider === 'gdrive';
   const formatWarnings = useCallback(
@@ -169,7 +179,7 @@ export function SyncModal({
   const syncBlocked = isCheckpointed || requiresFreshRenderer || !manager;
   const recoveryFeedback =
     syncState.errorCode === 'password-changed-elsewhere' ? t.sync.passwordChangedElsewhere : null;
-  const visibleFeedback = feedback ?? recoveryFeedback;
+  const visibleFeedback = signInError ?? feedback ?? recoveryFeedback;
 
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
@@ -203,7 +213,7 @@ export function SyncModal({
 
           {!isSignedIn ? (
             <Pressable
-              onPress={signIn}
+              onPress={handleSignIn}
               style={[styles.actionBtn, { backgroundColor: theme.colors.primary }]}
             >
               <Feather name="log-in" size={16} color={theme.colors.foreground} />
@@ -342,7 +352,7 @@ export function SyncModal({
                 styles.feedback,
                 {
                   color:
-                    visibleFeedback === t.sync.syncError || recoveryFeedback
+                    visibleFeedback === t.sync.syncError || recoveryFeedback || signInError
                       ? theme.colors.error
                       : theme.colors.primary,
                   fontFamily: theme.fonts.regular,
