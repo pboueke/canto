@@ -259,6 +259,8 @@ export const ja: Dictionary = {
     exportErrorShare:
       'バックアップは作成されましたが、共有できませんでした。もう一度お試しください。',
     importPassword: 'このバックアップは暗号化されています。パスワードを入力してください：',
+    importPasswordOptional:
+      'このバックアップは暗号化されていませんが、ジャーナルにはパスワードが設定されていました。入力すると、インポートしたジャーナルをパスワードで保護したままにできます。スキップするとパスワードなしでインポートします。',
     importConflict: '同じ名前のジャーナルが既に存在します',
     importRename: 'ジャーナル名を変更',
     importSuccess: 'ジャーナルが正常にインポートされました',
@@ -671,6 +673,8 @@ export const ko: Dictionary = {
       '백업 아카이브를 만들 수 없습니다. 사용 가능한 저장 공간을 확인하고 다시 시도하세요.',
     exportErrorShare: '백업이 생성되었지만 공유할 수 없습니다. 다시 시도하세요.',
     importPassword: '이 백업은 암호화되어 있습니다. 비밀번호를 입력해 주세요:',
+    importPasswordOptional:
+      '이 백업은 암호화되어 있지 않지만 저널에 비밀번호가 있었습니다. 비밀번호를 입력하면 가져온 저널이 계속 비밀번호로 보호되며, 건너뛰면 비밀번호 없이 가져옵니다.',
     importConflict: '같은 이름의 저널이 이미 존재합니다',
     importRename: '저널 이름 변경',
     importSuccess: '저널을 성공적으로 가져왔습니다',
@@ -1077,6 +1081,8 @@ export const ar: Dictionary = {
     exportErrorArchive: 'تعذر إنشاء أرشيف النسخ الاحتياطي. تحقق من المساحة المتاحة وحاول مرة أخرى.',
     exportErrorShare: 'تم إنشاء النسخ الاحتياطي ولكن تعذرت مشاركته. حاول مرة أخرى.',
     importPassword: 'هذه النسخة الاحتياطية مشفرة. أدخل كلمة المرور:',
+    importPasswordOptional:
+      'هذه النسخة الاحتياطية غير مشفرة، لكن المذكرة كانت محمية بكلمة مرور. أدخلها لتبقى المذكرة المستوردة محمية بكلمة مرور، أو تخطَّ لاستيرادها بدونها.',
     importConflict: 'توجد مذكرة بهذا الاسم بالفعل',
     importRename: 'إعادة تسمية المذكرة',
     importSuccess: 'تم استيراد المذكرة بنجاح',
@@ -1486,6 +1492,8 @@ export const hi: Dictionary = {
       'बैकअप संग्रह नहीं बनाया जा सका। उपलब्ध स्थान जांचें और फिर से प्रयास करें।',
     exportErrorShare: 'बैकअप बन गया था लेकिन साझा नहीं किया जा सका। कृपया फिर से प्रयास करें।',
     importPassword: 'यह बैकअप एन्क्रिप्टेड है। पासवर्ड दर्ज करें:',
+    importPasswordOptional:
+      'यह बैकअप एन्क्रिप्टेड नहीं है, लेकिन इसके जर्नल पर पासवर्ड था। आयात किए गए जर्नल को पासवर्ड से सुरक्षित रखने के लिए उसे दर्ज करें, या बिना पासवर्ड के आयात करने के लिए छोड़ें।',
     importConflict: 'इस नाम का जर्नल पहले से मौजूद है',
     importRename: 'जर्नल का नाम बदलें',
     importSuccess: 'जर्नल सफलतापूर्वक आयात किया गया',
@@ -1900,6 +1908,8 @@ export const tr: Dictionary = {
       'Yedek arşivi oluşturulamadı. Kullanılabilir alanı kontrol edip tekrar deneyin.',
     exportErrorShare: 'Yedek oluşturuldu ancak paylaşılamadı. Lütfen tekrar deneyin.',
     importPassword: 'Bu yedek şifrelenmiş. Parolayı girin:',
+    importPasswordOptional:
+      'Bu yedek şifrelenmemiş, ancak günlüğün bir parolası vardı. İçe aktarılan günlüğün parola korumalı kalması için parolayı girin veya parolasız içe aktarmak için atlayın.',
     importConflict: 'Bu isimde bir günlük zaten mevcut',
     importRename: 'Günlüğü yeniden adlandır',
     importSuccess: 'Günlük başarıyla içe aktarıldı',
@@ -2314,6 +2324,8 @@ export const nl: Dictionary = {
       'Het back-uparchief kon niet worden gemaakt. Controleer de beschikbare ruimte en probeer het opnieuw.',
     exportErrorShare: 'De back-up is gemaakt maar kon niet worden gedeeld. Probeer het opnieuw.',
     importPassword: 'Deze back-up is versleuteld. Voer het wachtwoord in:',
+    importPasswordOptional:
+      'Deze back-up is niet versleuteld, maar het dagboek had een wachtwoord. Voer het in om het geïmporteerde dagboek met een wachtwoord beveiligd te houden, of sla over om het zonder wachtwoord te importeren.',
     importConflict: 'Er bestaat al een dagboek met deze naam',
     importRename: 'Dagboek hernoemen',
     importSuccess: 'Dagboek succesvol geïmporteerd',

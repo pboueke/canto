@@ -260,6 +260,8 @@ export const pl: Dictionary = {
     exportErrorShare:
       'Kopia zapasowa została utworzona, ale nie można jej było udostępnić. Spróbuj ponownie.',
     importPassword: 'Ta kopia zapasowa jest zaszyfrowana. Wprowadź hasło:',
+    importPasswordOptional:
+      'Ta kopia zapasowa nie jest zaszyfrowana, ale dziennik miał hasło. Wprowadź je, aby zaimportowany dziennik pozostał chroniony hasłem, lub pomiń, aby zaimportować go bez hasła.',
     importConflict: 'Dziennik o tej nazwie już istnieje',
     importRename: 'Zmień nazwę dziennika',
     importSuccess: 'Dziennik zaimportowany pomyślnie',
@@ -676,6 +678,8 @@ export const sv: Dictionary = {
       'Säkerhetskopian kunde inte skapas. Kontrollera tillgängligt utrymme och försök igen.',
     exportErrorShare: 'Säkerhetskopian skapades men kunde inte delas. Försök igen.',
     importPassword: 'Den här säkerhetskopian är krypterad. Ange lösenord:',
+    importPasswordOptional:
+      'Den här säkerhetskopian är inte krypterad, men dagboken hade ett lösenord. Ange det för att behålla lösenordsskyddet för den importerade dagboken, eller hoppa över för att importera den utan lösenord.',
     importConflict: 'En dagbok med detta namn finns redan',
     importRename: 'Byt namn på dagbok',
     importSuccess: 'Dagboken har importerats',
@@ -1093,6 +1097,8 @@ export const vi: Dictionary = {
     exportErrorArchive: 'Không thể tạo tệp sao lưu. Hãy kiểm tra dung lượng trống và thử lại.',
     exportErrorShare: 'Bản sao lưu đã được tạo nhưng không thể chia sẻ. Vui lòng thử lại.',
     importPassword: 'Bản sao lưu này đã được mã hóa. Nhập mật khẩu:',
+    importPasswordOptional:
+      'Bản sao lưu này không được mã hóa, nhưng nhật ký từng có mật khẩu. Nhập mật khẩu để nhật ký được nhập vẫn được bảo vệ bằng mật khẩu, hoặc bỏ qua để nhập mà không có mật khẩu.',
     importConflict: 'Đã tồn tại nhật ký có tên này',
     importRename: 'Đổi tên nhật ký',
     importSuccess: 'Nhập nhật ký thành công',
@@ -1501,6 +1507,8 @@ export const th: Dictionary = {
     exportErrorArchive: 'ไม่สามารถสร้างไฟล์สำรองข้อมูลได้ ตรวจสอบพื้นที่ว่างแล้วลองอีกครั้ง',
     exportErrorShare: 'สร้างไฟล์สำรองแล้วแต่ไม่สามารถแชร์ได้ กรุณาลองอีกครั้ง',
     importPassword: 'ข้อมูลสำรองนี้ถูกเข้ารหัส กรุณาป้อนรหัสผ่าน:',
+    importPasswordOptional:
+      'ข้อมูลสำรองนี้ไม่ได้เข้ารหัส แต่สมุดบันทึกเคยมีรหัสผ่าน ป้อนรหัสผ่านเพื่อให้สมุดบันทึกที่นำเข้ายังคงได้รับการป้องกันด้วยรหัสผ่าน หรือข้ามเพื่อนำเข้าโดยไม่มีรหัสผ่าน',
     importConflict: 'มีสมุดบันทึกชื่อนี้อยู่แล้ว',
     importRename: 'เปลี่ยนชื่อสมุดบันทึก',
     importSuccess: 'นำเข้าสมุดบันทึกสำเร็จ',
@@ -1913,6 +1921,8 @@ export const id: Dictionary = {
       'Arsip cadangan tidak dapat dibuat. Periksa ruang penyimpanan dan coba lagi.',
     exportErrorShare: 'Cadangan berhasil dibuat tetapi tidak dapat dibagikan. Coba lagi.',
     importPassword: 'Cadangan ini terenkripsi. Masukkan kata sandi:',
+    importPasswordOptional:
+      'Cadangan ini tidak dienkripsi, tetapi jurnalnya memiliki kata sandi. Masukkan kata sandi agar jurnal yang diimpor tetap dilindungi kata sandi, atau lewati untuk mengimpornya tanpa kata sandi.',
     importConflict: 'Jurnal dengan nama ini sudah ada',
     importRename: 'Ganti nama jurnal',
     importSuccess: 'Jurnal berhasil diimpor',
@@ -2328,6 +2338,8 @@ export const uk: Dictionary = {
     exportErrorShare:
       'Резервну копію створено, але не вдалося відкрити меню поділитися. Спробуйте ще раз.',
     importPassword: 'Ця резервна копія зашифрована. Введіть пароль:',
+    importPasswordOptional:
+      'Ця резервна копія не зашифрована, але щоденник мав пароль. Введіть його, щоб імпортований щоденник залишився захищеним паролем, або пропустіть, щоб імпортувати його без пароля.',
     importConflict: 'Щоденник з такою назвою вже існує',
     importRename: 'Перейменувати щоденник',
     importSuccess: 'Щоденник успішно імпортовано',

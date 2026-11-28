@@ -258,6 +258,7 @@ export interface Dictionary {
     exportErrorArchive: string;
     exportErrorShare: string;
     importPassword: string;
+    importPasswordOptional: string;
     importConflict: string;
     importRename: string;
     importSuccess: string;
@@ -658,6 +659,8 @@ const en: Dictionary = {
       'The backup archive could not be created. Check available storage and try again.',
     exportErrorShare: 'The backup was created but could not be shared. Please try again.',
     importPassword: 'This backup is encrypted. Enter the password:',
+    importPasswordOptional:
+      "This backup isn't encrypted, but its journal had a password. Enter it to keep the imported journal password-protected, or skip to import it without one.",
     importConflict: 'A journal with this name already exists',
     importRename: 'Rename journal',
     importSuccess: 'Journal imported successfully',
@@ -1073,6 +1076,8 @@ const pt: Dictionary = {
       'Não foi possível criar o arquivo de backup. Verifique o espaço disponível e tente novamente.',
     exportErrorShare: 'O backup foi criado, mas não pôde ser compartilhado. Tente novamente.',
     importPassword: 'Este backup está criptografado. Digite a senha:',
+    importPasswordOptional:
+      'Este backup não está criptografado, mas o diário tinha uma senha. Digite-a para manter o diário importado protegido por senha, ou pule para importá-lo sem senha.',
     importConflict: 'Um diário com este nome já existe',
     importRename: 'Renomear diário',
     importSuccess: 'Diário importado com sucesso',
@@ -1493,6 +1498,8 @@ const es: Dictionary = {
     exportErrorShare:
       'La copia de seguridad se creó, pero no se pudo compartir. Inténtalo de nuevo.',
     importPassword: 'Este respaldo está cifrado. Ingrese la contraseña:',
+    importPasswordOptional:
+      'Este respaldo no está cifrado, pero el diario tenía una contraseña. Ingrésela para mantener el diario importado protegido con contraseña, u omita este paso para importarlo sin ella.',
     importConflict: 'Ya existe un diario con este nombre',
     importRename: 'Renombrar diario',
     importSuccess: 'Diario importado exitosamente',
@@ -1915,6 +1922,8 @@ const de: Dictionary = {
     exportErrorShare:
       'Das Backup wurde erstellt, konnte aber nicht geteilt werden. Bitte versuche es erneut.',
     importPassword: 'Dieses Backup ist verschlüsselt. Passwort eingeben:',
+    importPasswordOptional:
+      'Dieses Backup ist nicht verschlüsselt, aber das Tagebuch hatte ein Passwort. Passwort eingeben, damit das importierte Tagebuch geschützt bleibt, oder überspringen, um es ohne Passwort zu importieren.',
     importConflict: 'Ein Tagebuch mit diesem Namen existiert bereits',
     importRename: 'Tagebuch umbenennen',
     importSuccess: 'Tagebuch erfolgreich importiert',
@@ -2335,6 +2344,8 @@ const fr: Dictionary = {
     exportErrorShare:
       'La sauvegarde a été créée mais n’a pas pu être partagée. Veuillez réessayer.',
     importPassword: 'Cette sauvegarde est chiffrée. Entrez le mot de passe :',
+    importPasswordOptional:
+      "Cette sauvegarde n'est pas chiffrée, mais le journal avait un mot de passe. Entrez-le pour que le journal importé reste protégé par mot de passe, ou passez cette étape pour l'importer sans mot de passe.",
     importConflict: 'Un journal avec ce nom existe déjà',
     importRename: 'Renommer le journal',
     importSuccess: 'Journal importé avec succès',
@@ -2756,6 +2767,8 @@ const ru: Dictionary = {
     exportErrorShare:
       'Резервная копия создана, но не удалось открыть окно отправки. Попробуйте ещё раз.',
     importPassword: 'Эта резервная копия зашифрована. Введите пароль:',
+    importPasswordOptional:
+      'Эта резервная копия не зашифрована, но у дневника был пароль. Введите его, чтобы импортированный дневник остался защищённым паролем, или пропустите, чтобы импортировать его без пароля.',
     importConflict: 'Дневник с таким именем уже существует',
     importRename: 'Переименовать дневник',
     importSuccess: 'Дневник успешно импортирован',
@@ -3159,6 +3172,8 @@ const zh: Dictionary = {
     exportErrorArchive: '无法创建备份压缩包。请检查可用空间后重试。',
     exportErrorShare: '备份已创建，但无法共享。请重试。',
     importPassword: '此备份已加密。请输入密码：',
+    importPasswordOptional:
+      '此备份未加密，但其日记本设有密码。输入密码可让导入的日记本继续受密码保护，或跳过以不设密码导入。',
     importConflict: '已存在同名日记',
     importRename: '重命名日记',
     importSuccess: '日记导入成功',
@@ -3566,6 +3581,8 @@ const it: Dictionary = {
       'Non è stato possibile creare l’archivio di backup. Controlla lo spazio disponibile e riprova.',
     exportErrorShare: 'Il backup è stato creato ma non è stato possibile condividerlo. Riprova.',
     importPassword: 'Questo backup e crittografato. Inserisci la password:',
+    importPasswordOptional:
+      'Questo backup non è crittografato, ma il diario aveva una password. Inseriscila per mantenere il diario importato protetto da password, oppure salta per importarlo senza.',
     importConflict: 'Un diario con questo nome esiste gia',
     importRename: 'Rinomina diario',
     importSuccess: 'Diario importato con successo',

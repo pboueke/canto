@@ -72,7 +72,7 @@ export function ZipImportFlow({
                 },
               ]}
             >
-              {t.backup.importPassword}
+              {importPasswordOptional ? t.backup.importPasswordOptional : t.backup.importPassword}
             </Text>
             <TextInput
               style={[
