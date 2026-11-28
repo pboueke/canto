@@ -7,6 +7,7 @@ const DateTimePicker =
 import { useTheme } from '@/hooks/useTheme';
 import { fromLocalDateInputValue, openInputPicker, toLocalDateInputValue } from '@/lib/web-input';
 import { useI18n } from '@/hooks/useI18n';
+import { localeFor } from '@/i18n/locale';
 import { getContrastText } from '@/styles/themes';
 import type { Filter } from 'canto-data';
 import { FilterModal } from './FilterModal';
@@ -36,7 +37,7 @@ export function FilterBar({
 }: FilterBarProps) {
   const { theme } = useTheme();
   const onPrimary = getContrastText(theme.colors.primary);
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const [showFilterModal, setShowFilterModal] = useState(false);
   const dateStartRef = useRef<HTMLInputElement>(null);
   const dateEndRef = useRef<HTMLInputElement>(null);
@@ -74,10 +75,10 @@ export function FilterBar({
     onSetQuery('');
   }, [onSetQuery]);
 
+  // Same format as the page list (PageListItem), in the app language.
   const formatDate = (iso: string | undefined) => {
     if (!iso) return null;
-    const d = new Date(iso);
-    return `${d.getDate()}/${d.getMonth() + 1}`;
+    return new Date(iso).toLocaleDateString(localeFor(lang));
   };
 
   return (
