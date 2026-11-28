@@ -211,3 +211,20 @@ describe('Plan 21.7 — Back in Journal Settings', () => {
     screen.unmount();
   });
 });
+
+// Plan 21.7 item 6: TalkBack read the Journal Settings switches as just
+// "switch". Each one is named after its row.
+describe('Plan 21.7 — switch labels', () => {
+  it('every Journal Settings switch is named after its row', async () => {
+    const { Switch } = require('react-native');
+    const screen = renderSettings();
+    await act(async () => {});
+    const switches = screen.UNSAFE_getAllByType(Switch);
+    expect(switches.length).toBeGreaterThan(0);
+    for (const sw of switches) {
+      expect(typeof sw.props.accessibilityLabel).toBe('string');
+      expect(sw.props.accessibilityLabel.length).toBeGreaterThan(0);
+    }
+    expect(screen.getByLabelText(t.journalSettings.use24h)).toBeTruthy();
+  });
+});

@@ -208,6 +208,7 @@ export function ExportJournalModal({
                     {t.backup.includeEncryption}
                   </Text>
                   <Switch
+                    accessibilityLabel={t.backup.includeEncryption}
                     value={encrypted}
                     onValueChange={setEncrypted}
                     trackColor={{ false: theme.colors.border, true: theme.colors.primary }}

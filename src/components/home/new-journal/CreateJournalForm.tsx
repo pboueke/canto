@@ -215,6 +215,7 @@ export function CreateJournalForm({
             {t.home.biometricLock}
           </Text>
           <Switch
+            accessibilityLabel={t.home.biometricLock}
             value={biometric}
             onValueChange={setBiometric}
             trackColor={{ false: theme.colors.border, true: theme.colors.primary }}

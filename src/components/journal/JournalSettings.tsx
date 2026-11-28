@@ -394,6 +394,7 @@ export function JournalSettings({
         {label}
       </Text>
       <Switch
+        accessibilityLabel={label}
         value={settings[key]}
         onValueChange={(val) => updateSetting(key, val)}
         trackColor={{ false: theme.colors.border, true: theme.colors.primary }}
@@ -598,6 +599,7 @@ export function JournalSettings({
                 {t.home.biometricLock}
               </Text>
               <Switch
+                accessibilityLabel={t.home.biometricLock}
                 value={!!journal.biometric}
                 onValueChange={async (val) => {
                   // Require biometric re-authentication before disabling or enabling
@@ -655,6 +657,7 @@ export function JournalSettings({
                   {t.sync.autoSync}
                 </Text>
                 <Switch
+                  accessibilityLabel={t.sync.autoSync}
                   value={settings.autoSync}
                   onValueChange={(val) => updateSetting('autoSync', val)}
                   trackColor={{ false: theme.colors.border, true: theme.colors.primary }}

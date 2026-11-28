@@ -264,6 +264,7 @@ export function SyncModal({
                       {t.sync.autoSync}
                     </Text>
                     <Switch
+                      accessibilityLabel={t.sync.autoSync}
                       value={journal.settings.autoSync}
                       onValueChange={handleAutoSyncToggle}
                       trackColor={{ false: theme.colors.border, true: theme.colors.primary }}
