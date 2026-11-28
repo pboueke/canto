@@ -1,5 +1,4 @@
 import { Paths, File, Directory } from 'expo-file-system';
-import { validatePage } from 'canto-data';
 import type { Journal, JournalContent, Page, Attachment } from 'canto-data';
 import type { EncryptionService } from '@/lib/encryption';
 import {
@@ -27,6 +26,16 @@ import type {
   ReencryptionResult,
 } from './types';
 import { DeviceKeyWriteBarrier, serializeDeviceKeyWrites } from './write-barrier';
+import {
+  assertCompletePageScan,
+  decryptAttachmentFrame,
+  hashCode,
+  opaqueRecordId,
+  parseJournalImportMarker,
+  parseValidPage,
+  type JournalImportMarker,
+  type PageRecordScan,
+} from './shared';
 import { isSafeRecordId, safeFileExtension, safeRecordId } from './record-id';
 import { scavengeBackupCacheFiles } from '@/lib/backup/export';
 import { recordStorageIo } from './io-counters';
@@ -138,16 +147,6 @@ function getImportsDir(): Directory {
 
 function getImportMarker(id: string): File {
   return new File(getImportsDir(), safeRecordId(id));
-}
-
-function hashCode(str: string): number {
-  let hash = 0;
-  for (let i = 0; i < str.length; i++) {
-    const char = str.charCodeAt(i);
-    hash = (hash << 5) - hash + char;
-    hash |= 0;
-  }
-  return Math.abs(hash);
 }
 
 function getAttachmentFile(journalId: string, pageId: string, attachment: Attachment): File {
@@ -282,11 +281,6 @@ async function readEncryptedDetailed(
   }
 }
 
-/** Stable opaque label for one storage record, safe for production logs. */
-function opaqueRecordId(path: string): string {
-  return `record:${hashCode(path).toString(16)}`;
-}
-
 /**
  * Durable journal evidence below the root, excluding the index itself, the
  * keyless markers, and (optionally) the journal directories being recovered
@@ -330,56 +324,8 @@ async function readEncrypted(
   return read.status === 'value' ? read.value : null;
 }
 
-/**
- * Older journals can retain an encrypted attachment flag after their password
- * layer was removed. Chunk manifests preserve that flag, so treat a failed
- * password decrypt as device-only data and let frame validation decide whether
- * the chunk is otherwise valid.
- */
-async function decryptAttachmentFrame(
-  frame: string,
-  encrypted: boolean,
-  derivedKey?: Uint8Array,
-): Promise<string> {
-  if (!encrypted || !derivedKey) return frame;
-  try {
-    return await aesGcmDecrypt(frame, derivedKey);
-  } catch {
-    return frame;
-  }
-}
-
 interface JournalIndex {
   journals: Journal[];
-}
-
-type JournalImportPhase = 'prepared' | 'writing' | 'publishing' | 'committed';
-interface JournalImportMarker {
-  version: 1 | 2;
-  journalId: string;
-  phase: JournalImportPhase;
-  expectedPageCount?: number;
-}
-
-function parseJournalImportMarker(value: string, id: string): JournalImportMarker | null {
-  try {
-    const marker = JSON.parse(value) as Partial<JournalImportMarker>;
-    if (
-      (marker.version === 1 || marker.version === 2) &&
-      marker.journalId === id &&
-      (marker.phase === 'prepared' ||
-        marker.phase === 'writing' ||
-        marker.phase === 'publishing' ||
-        marker.phase === 'committed') &&
-      (marker.expectedPageCount === undefined ||
-        (Number.isSafeInteger(marker.expectedPageCount) && marker.expectedPageCount >= 0))
-    ) {
-      return marker as JournalImportMarker;
-    }
-  } catch {
-    // Unknown/corrupt markers are never publication authority.
-  }
-  return null;
 }
 
 /** Move source to target, deleting target first if it exists (Android rejects move to existing). */
@@ -546,46 +492,6 @@ async function recoverTransactions(onSeal?: () => void): Promise<void> {
 }
 
 /** Every discovered raw page record, classified by how it could be read. */
-interface PageRecordScan {
-  /** Readable with the supplied key (or device-only data). */
-  pages: Page[];
-  /** Readable only with the legacy zero key. */
-  legacyPages: Page[];
-  /** Opaque ids of the legacy records, for diagnostics. */
-  legacyRecords: string[];
-  /** Opaque ids of records that cannot be trusted at all. */
-  unusable: string[];
-}
-
-function parseValidPage(value: string, recordId: string): Page | undefined {
-  try {
-    return validatePage(safeJsonParse<unknown>(value, `page:${recordId}`));
-  } catch {
-    return undefined;
-  }
-}
-
-/** Publication requires every record; legacy records need explicit recovery first. */
-function assertCompletePageScan(
-  journalId: string,
-  scan: PageRecordScan,
-  errorCode: IntegrityCode,
-): void {
-  if (scan.unusable.length > 0) {
-    throw new StorageIntegrityError(
-      errorCode,
-      `Cannot trust local records: ${scan.unusable.length} page(s) could not be read safely.`,
-      { journalId, details: scan.unusable },
-    );
-  }
-  if (scan.legacyPages.length > 0) {
-    throw new StorageIntegrityError(
-      'LEGACY_ZERO_KEY',
-      `${scan.legacyPages.length} page(s) were saved under an auto-locked key and need recovery.`,
-      { journalId, details: scan.legacyRecords },
-    );
-  }
-}
 
 interface TransactionBuilder {
   transactionDir: Directory;

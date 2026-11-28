@@ -21,20 +21,30 @@ jobs:
           fetch-depth: 0
 
       - name: Install carranca
+        env:
+          # Pinned: a moved branch must never change the code that runs with
+          # the review secrets. Bump deliberately after reviewing the diff.
+          CARRANCA_SHA: fce2a0ac53dd88b392d768223b9d1c639cd29c19
         run: |
-          git clone --depth 1 https://github.com/pboueke/carranca.git /tmp/carranca
+          git clone --filter=blob:none https://github.com/pboueke/carranca.git /tmp/carranca
+          git -C /tmp/carranca checkout --detach fce2a0ac53dd88b392d768223b9d1c639cd29c19
+          test "$(git -C /tmp/carranca rev-parse HEAD)" = "$CARRANCA_SHA"
           mkdir -p ~/.local/share ~/.local/bin
           ln -s /tmp/carranca ~/.local/share/carranca
           ln -s ~/.local/share/carranca/cli/carranca ~/.local/bin/carranca
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: Generate review prompt
+        # Event fields are attacker-controlled (a PR title can contain `$(...)`).
+        # They reach the shell only as environment variables, never as
+        # `${{ }}` text spliced into the script.
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          PR_NUM: ${{ github.event.pull_request.number }}
+          PR_BRANCH: ${{ github.event.pull_request.head.ref }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
         run: |
-          BASE_REF="${{ github.event.pull_request.base.ref }}"
-          PR_NUM="${{ github.event.pull_request.number }}"
-          PR_BRANCH="${{ github.event.pull_request.head.ref }}"
-          PR_AUTHOR="${{ github.event.pull_request.user.login }}"
-          PR_TITLE="${{ github.event.pull_request.title }}"
 
           # The full diff goes into the reviewer's message, never truncated; the
           # model's context fits large release PRs. A file attachment (-f) is
@@ -47,16 +57,14 @@ jobs:
           DIFF_FILES=$(git diff --name-only "origin/${BASE_REF}...HEAD" -- "${REVIEW_PATHS[@]}" | wc -l)
           echo "Review diff: ${DIFF_SIZE} bytes across ${DIFF_FILES} files"
 
-          cat > _review_prompt.md <<PROMPT_EOF
+          # The heredoc is quoted (no shell expansion); PR metadata is appended
+          # afterwards with printf so untrusted text is only ever data.
+          cat > _review_prompt.md <<'PROMPT_EOF'
           You are a senior code reviewer for canto, a React Native / Expo mobile
           application written in TypeScript. The project uses Expo SDK 55, React 19,
           React Native 0.83, and encrypts data with AES-256-GCM.
 
-          Review the following pull request.
-
-          - PR #${PR_NUM}: "${PR_TITLE}"
-          - Branch: ${PR_BRANCH}
-          - Author: ${PR_AUTHOR}
+          Review the pull request described at the end of these instructions.
 
           Focus your review on:
           1. Security implications (XSS, injection, secret leaks, crypto misuse, OWASP top 10)
@@ -66,8 +74,7 @@ jobs:
           5. Test coverage for new/changed functionality
           6. State management and data flow
 
-          The complete diff (${DIFF_SIZE} bytes, ${DIFF_FILES} files) follows this
-          prompt in the same message. Review every file in it without re-reading
+          The complete diff follows this prompt in the same message. Review every file in it without re-reading
           it from disk. The repository at the PR head is checked out in
           /workspace; open a file there only to confirm a specific finding.
           Generated files (package-lock.json, src/assets/dep-manifest.json) and
@@ -87,6 +94,8 @@ jobs:
           Sign the end of your review with: "carranca bound {agent signature}"
           where {agent signature} is your model name and version.
           PROMPT_EOF
+          printf '\n## Pull request\n\n- PR #%s: "%s"\n- Branch: %s\n- Author: %s\n- Diff: %s bytes across %s files\n' \
+            "$PR_NUM" "$PR_TITLE" "$PR_BRANCH" "$PR_AUTHOR" "$DIFF_SIZE" "$DIFF_FILES" >> _review_prompt.md
 
           cat > _review.sh <<'SCRIPT_EOF'
           #!/usr/bin/env bash
@@ -183,8 +192,9 @@ jobs:
         if: always()
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUM: ${{ github.event.pull_request.number }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          PR_NUM="${{ github.event.pull_request.number }}"
 
           if [ -s _review_output.md ]; then
             {
@@ -202,7 +212,7 @@ jobs:
 
           :warning: The automated review did not produce output. The agent may have failed or timed out.
 
-          See the [workflow run](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}) for details.
+          See the [workflow run](${RUN_URL}) for details.
 
           ---
           *Automated review by [carranca](https://github.com/pboueke/carranca) sandbox*"

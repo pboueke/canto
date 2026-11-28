@@ -127,10 +127,6 @@ const styles = StyleSheet.create({
     fontSize: 14,
     lineHeight: 20,
   },
-  hint: {
-    fontSize: 13,
-    lineHeight: 18,
-  },
   button: {
     paddingHorizontal: 18,
     paddingVertical: 12,

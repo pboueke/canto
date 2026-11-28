@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import type { Journal, JournalContent, Page, Attachment } from 'canto-data';
+import type { Attachment, GeoLocation, Journal, JournalContent, Page } from 'canto-data';
 import type { JournalOverview } from '@/lib/journal-overview';
 import type { JournalKeyVerdict } from '@/lib/storage/key-integrity';
 import { DEFAULT_JOURNAL_SETTINGS, SCHEMA_VERSION } from 'canto-data';
@@ -504,39 +504,43 @@ export function useCreatePage(journalId: string | undefined, derivedKey?: Uint8A
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<Error | null>(null);
 
-  const create = useCallback(async (): Promise<string | null> => {
-    if (!journalId) return null;
+  const create = useCallback(
+    async (options: { location?: GeoLocation } = {}): Promise<string | null> => {
+      if (!journalId) return null;
 
-    try {
-      setCreating(true);
-      const store = await ensureInitialized();
-      const pageId = generateUUID();
-      const now = new Date().toISOString();
+      try {
+        setCreating(true);
+        const store = await ensureInitialized();
+        const pageId = generateUUID();
+        const now = new Date().toISOString();
 
-      const page: Page = {
-        id: pageId,
-        text: '',
-        date: now,
-        tags: [],
-        files: [],
-        images: [],
-        comments: [],
-        modified: Date.now(),
-        deleted: false,
-      };
+        const page: Page = {
+          id: pageId,
+          text: '',
+          date: now,
+          tags: [],
+          files: [],
+          images: [],
+          comments: [],
+          modified: Date.now(),
+          deleted: false,
+          ...(options.location ? { location: options.location } : {}),
+        };
 
-      await store.savePage(journalId, page, derivedKey ?? undefined);
-      invalidateJournalOverview(journalId);
-      setError(null);
-      return pageId;
-    } catch (err) {
-      const e = err instanceof Error ? err : new Error(String(err));
-      setError(e);
-      throw e;
-    } finally {
-      setCreating(false);
-    }
-  }, [journalId, derivedKey]);
+        await store.savePage(journalId, page, derivedKey ?? undefined);
+        invalidateJournalOverview(journalId);
+        setError(null);
+        return pageId;
+      } catch (err) {
+        const e = err instanceof Error ? err : new Error(String(err));
+        setError(e);
+        throw e;
+      } finally {
+        setCreating(false);
+      }
+    },
+    [journalId, derivedKey],
+  );
 
   return { create, creating, error };
 }

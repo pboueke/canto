@@ -4,6 +4,7 @@
 
 install:
 	npm install --legacy-peer-deps
+	@[ -f google-credentials.ts ] || { cp google-credentials.ts.example google-credentials.ts && echo "Created google-credentials.ts from google-credentials.ts.example (Drive sync stays off until you add real client IDs)."; }
 	$(MAKE) patch
 
 patch:
@@ -57,7 +58,7 @@ test-coverage:
 	npx jest --coverage
 
 audit:
-	npm audit --production
+	npm audit --omit=dev
 
 check: lint typecheck test
 

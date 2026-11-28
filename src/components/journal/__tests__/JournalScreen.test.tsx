@@ -5,7 +5,9 @@ import type { SyncRunOutcome } from '@/lib/sync';
 
 const mockEvents: string[] = [];
 const mockRefresh = jest.fn();
-const mockCreatePage = jest.fn(async () => 'p-new');
+const mockCreatePage = jest.fn(async (_options?: unknown) => 'p-new');
+const mockGetAutoLocation = jest.fn(async () => ({ latitude: 4, longitude: 5 }));
+jest.mock('@/lib/auto-location', () => ({ getAutoLocation: () => mockGetAutoLocation() }));
 // Mirrors the write-capability seam: false while the journal holds a valid key
 // lease, true after an auto-lock revokes it (set per-test).
 let mockKeyLeaseLocked = false;
@@ -351,6 +353,34 @@ describe('JournalScreen open scheduling', () => {
       await Promise.resolve();
     });
     expect(mockCreatePage).toHaveBeenCalledTimes(1);
+  });
+
+  it('attaches the current location to new pages only when autoLocation is on (Low)', async () => {
+    const original = mockJournal.settings;
+    try {
+      (mockJournal as { settings: Record<string, unknown> }).settings = {
+        ...original,
+        autoLocation: true,
+      };
+      const { getByTestId } = render(<JournalScreen />);
+      fireEvent.press(getByTestId('new-page'));
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(mockCreatePage).toHaveBeenCalledWith({ location: { latitude: 4, longitude: 5 } });
+    } finally {
+      (mockJournal as { settings: Record<string, unknown> }).settings = original;
+    }
+    mockCreatePage.mockClear();
+    mockGetAutoLocation.mockClear();
+    const plain = render(<JournalScreen />);
+    fireEvent.press(plain.getAllByTestId('new-page').at(-1)!);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(mockGetAutoLocation).not.toHaveBeenCalled();
+    expect(mockCreatePage).toHaveBeenCalledWith({ location: undefined });
   });
 
   it('blocks the new-page FAB with a localized locked error when the key lease is revoked', async () => {

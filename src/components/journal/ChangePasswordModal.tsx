@@ -493,15 +493,6 @@ const styles = StyleSheet.create({
     fontSize: 13,
     marginBottom: 8,
   },
-  progressRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    marginBottom: 12,
-  },
-  progressText: {
-    fontSize: 13,
-  },
   buttons: {
     flexDirection: 'row',
     gap: 12,

@@ -55,3 +55,6 @@ coverage/
 /android
 .gstack/
 **build.gradle
+
+# IDE
+.idea/

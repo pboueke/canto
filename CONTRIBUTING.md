@@ -17,7 +17,9 @@ cd canto
 make install
 ```
 
-`make install` runs `npm install --legacy-peer-deps` and patches `foojay-resolver` for Gradle 9 compatibility.
+`make install` runs `npm install --legacy-peer-deps`, creates `google-credentials.ts` from `google-credentials.ts.example` when it is missing, and patches `foojay-resolver` for Gradle 9 compatibility.
+
+`google-credentials.ts` is gitignored. With the example placeholders the app builds and runs normally; Google Drive sync stays unavailable until you put your own OAuth client IDs in that file.
 
 ### Android-specific setup
 
@@ -74,44 +76,49 @@ All PRs must pass these checks before merging:
 ```bash
 make lint       # ESLint (TypeScript strict)
 make typecheck  # tsc --noEmit
-make test       # Jest (1,400+ tests)
+make test       # Jest (2,000+ tests)
 make check      # Runs all three
 ```
 
-### Pre-commit hooks
+### Git hooks
 
-Husky runs automatically on commit:
+Husky runs automatically:
 
-- **Version sync**: CHANGELOG.md version is synced to package.json, app.json, build.gradle, and the README badge
-- **Test count badge**: README test count is updated
-- **lint-staged**: ESLint + Prettier on staged files
+- **pre-commit** (fast, staged files only):
+  - **Version sync** (`scripts/sync-version.js`): the newest CHANGELOG.md version is synced to package.json, app.json (+ `versionCode`), `android/app/build.gradle`, `packages/canto-data`, and the README badge
+  - **lint-staged**: ESLint + Prettier on staged files
+- **pre-push**: `npm run typecheck` and the full Jest suite
+
+README test-count and coverage badges are refreshed at release time with `npm run badges`.
 
 ### Test coverage
 
-Coverage thresholds are 95% statements, 90% branches, 95% functions, and 95% lines. Run `make test-coverage` to generate a report.
+Coverage thresholds are 95% statements, 95% branches, 95% functions, and 95% lines. Coverage is collected for `src/lib`, `src/hooks`, `src/contexts`, and the other non-UI modules under `src/`; `src/components/**` and `app/**` are excluded by `jest.config.js` and are covered by component and screen tests instead. Run `make test-coverage` to generate a report.
 
 ## Project Structure
 
 ```text
 canto/
 ├── app/                    # Expo Router screens (file-based routing)
-│   ├── _layout.tsx         # Root layout with theme & i18n providers
+│   ├── _layout.tsx         # Root layout with theme, i18n/RTL & key providers
 │   ├── onboarding.tsx      # First-launch onboarding flow
 │   ├── index.tsx           # Home screen (journal list)
-│   ├── journal/[id].tsx    # Journal screen (page list)
-│   └── page/[id].tsx       # Page screen (entry editor)
+│   ├── journal/[id]/       # Journal screens: index.tsx (page list), calendar.tsx
+│   ├── page/[id].tsx       # Page screen (entry editor)
+│   └── debug/              # Development-only sync trace (Web)
 ├── src/
 │   ├── components/         # UI components (home/, journal/, page/, common/)
 │   ├── contexts/           # React contexts (JournalKey, GoogleAuth, SyncManager)
 │   ├── hooks/              # Custom hooks (useStorage, useFilter, usePagination, etc.)
-│   ├── i18n/               # Dictionaries for 8 languages
+│   ├── i18n/               # Dictionaries for 20 languages + locale helpers
 │   ├── lib/                # Core libraries
 │   │   ├── encryption/     # Two-tier AES-256-GCM encryption
 │   │   ├── storage/        # Local storage (file system + IndexedDB)
 │   │   ├── sync/           # Sync engine + Google Drive store
 │   │   └── backup/         # Export/import (.canto.zip)
-│   ├── models/             # TypeScript types and data models
-│   └── styles/             # Theme definitions (6 themes)
+│   └── styles/             # Theme definitions (10 themes)
+├── native/, plugins/       # Kotlin archive module + Expo config plugins
+├── scripts/                # Release, version-sync and manifest scripts
 ├── docs/                   # Landing page (GitHub Pages)
 ├── store/                  # Play Store listing assets
 └── .husky/                 # Git hooks (pre-commit, pre-push)
@@ -125,6 +132,10 @@ canto/
 - **Path aliases** — `@/` maps to `src/` (e.g., `import { useTheme } from '@/hooks/useTheme'`)
 - **Platform-specific files** — use `.web.ts` / `.web.tsx` suffixes for web-specific implementations (e.g., `local.web.ts`, `device.web.ts`)
 
+## Data model
+
+Journal, page, and backup types and validators come from the [`canto-data`](https://www.npmjs.com/package/canto-data) package (`validateJournal`, `validatePage`, manifest parsing). Change the format there first, then adopt the new version here.
+
 ## Encryption
 
 Canto uses a two-tier encryption system. If your changes touch encryption code, please read [SECURITY.md](SECURITY.md) first.
@@ -136,15 +147,17 @@ All encryption tests use `@noble/ciphers` as a Jest mock for `expo-crypto` (whic
 
 ## Internationalization
 
-Canto supports 8 languages. All user-facing strings must go through the i18n system:
+Canto supports 20 languages. All user-facing strings, including accessibility labels, must go through the i18n system:
 
 1. Add keys to the `Dictionary` interface in `src/i18n/dictionaries.ts`
-2. Add translations to all 8 language dictionaries (en, pt, es, de, fr, ru, zh, it)
-3. Use `const { t } = useI18n()` in components, then `t.section.key`
+2. Add translations to all 20 language dictionaries (`dictionaries.ts`, `new-langs-1.ts`, `new-langs-2.ts`): en, pt, es, de, fr, ru, zh, it, ja, ko, ar, hi, tr, nl, pl, sv, vi, th, id, uk — the type checker rejects a missing key
+3. Use `const { t, lang } = useI18n()` in components, then `t.section.key`; format dates with `localeFor(lang)` from `src/i18n/locale.ts`
+
+Arabic switches the layout to right-to-left (immediately on Web, after a restart on native).
 
 ## Theming
 
-All colors and fonts must come from the theme system (`src/styles/themes.ts`). Never hardcode colors — use `theme.colors.*` and `theme.fonts.*`. The app supports 6 themes: Light, Dark, Monokai, Solarized, Nord, Dracula.
+All colors and fonts must come from the theme system (`src/styles/themes.ts`). Never hardcode colors — use `theme.colors.*` and `theme.fonts.*`; for text on an accent color use `getContrastText(background)`. The app supports 10 themes: Light, Dark, Monokai, Solarized, Nord, Dracula, Everforest, Rosé Pine, One Cyan, Gruvbox (`THEME_DISPLAY_NAMES`).
 
 ## Reporting Issues
 

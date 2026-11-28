@@ -22,6 +22,8 @@
   <img src="https://img.shields.io/badge/platforms-Android%20%7C%20Web-lightgrey" alt="Platforms" />
 </p>
 
+<p align="center"><sub>Coverage is measured for the non-UI modules (<code>src/lib</code>, <code>src/hooks</code>, <code>src/contexts</code>, …); <code>src/components</code> and <code>app</code> are excluded by <code>jest.config.js</code> and covered by component and screen tests.</sub></p>
+
 ## Features
 
 - **Encrypted at rest** — all data is AES-256-GCM encrypted on your device before it touches the file system. Your entries are unreadable without your key.

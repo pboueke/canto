@@ -9,6 +9,7 @@ import { getLocalStore } from '@/hooks/useStorage';
 import { aesGcmEncryptBytes, releaseAndZeroAesKey } from '@/lib/encryption/utils';
 import { assertUsableDerivedKey } from '@/lib/storage/integrity';
 import { ExportError, classifyExportDataFailure, isExportError } from './export-errors';
+import { getAppVersion } from '@/lib/app-version';
 import { downloadBlob } from '@/lib/web-download';
 
 export type { ExportManifest } from 'canto-data/format';
@@ -71,7 +72,7 @@ export async function exportJournal(
   try {
     // --- Manifest (always plaintext) ---
     const manifest = buildExportManifest({
-      appVersion: '0.15.0',
+      appVersion: getAppVersion(),
       encrypted,
       journalTitle: journal.title,
       salt: journal.salt,

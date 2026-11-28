@@ -18,7 +18,8 @@
     "test:ci": "jest --coverage --ci",
     "generate:deps": "node scripts/generate-dep-manifest.js",
     "audit": "npm audit --production",
-    "prepare": "husky"
+    "prepare": "husky",
+    "badges": "node scripts/sync-badges.js"
   },
   "dependencies": {
     "@expo/vector-icons": "^15.1.1",
@@ -51,7 +52,6 @@
     "expo-status-bar": "~55.0.5",
     "expo-system-ui": "~55.0.15",
     "expo-web-browser": "~55.0.14",
-    "jest-expo": "~55.0.10",
     "jszip": "^3.10.1",
     "react": "19.2.0",
     "react-dom": "19.2.0",

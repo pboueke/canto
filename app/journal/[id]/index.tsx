@@ -22,6 +22,7 @@ import { LockedPlaceholder } from '@/components/common/LockedPlaceholder';
 import { JournalIntegrityPanel } from '@/components/journal/JournalIntegrityPanel';
 import { StorageIntegrityError } from '@/lib/storage/integrity';
 import { notify } from '@/lib/dialogs';
+import { getAutoLocation } from '@/lib/auto-location';
 import { useGoogleAuth } from '@/contexts/GoogleAuthContext';
 import { useSyncManager, useSyncState } from '@/contexts/SyncManagerContext';
 import { type ThemeName, themes } from '@/styles/themes';
@@ -471,7 +472,9 @@ export default function JournalScreen() {
               return;
             }
             try {
-              const pageId = await createPage();
+              // Fails silently (no location) when permission is denied.
+              const location = journal.settings.autoLocation ? await getAutoLocation() : undefined;
+              const pageId = await createPage({ location });
               if (pageId) {
                 const themeParam = overrideName ? `&themeOverride=${overrideName}` : '';
                 router.push(`/page/${pageId}?journalId=${journal.id}&edit=true${themeParam}`);
