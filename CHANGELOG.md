@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.21.7 - Fixes from device testing
+
+- **fix: journals from 0.21.0 open after updating** — journals without a stored password-key setting opened as "This journal needs attention" because the wrong default was used.
+- **fix: removing a password shows the result** instead of jumping to the home screen.
+- **fix: Back cancels date pickers** — closing a date or time picker no longer applies the date or marks the page as changed.
+- **fix: Back in Journal Settings** closes Settings instead of leaving the journal; Escape does the same on web.
+- **fix: Back cancels delete confirmations** on Android.
+- **fix: Google sign-in failures are shown** with the error code instead of failing silently, on Android and web.
+- **fix: Block screenshots protects the open Security dialog** as soon as it is turned on.
+- **fix: unencrypted backups no longer claim to be encrypted** when importing.
+- **fix: consistent dates** — filter chips use the same date format as the page list.
+- **fix: translations and accessibility** — "About Canto" is translated, every switch has a spoken label, and the add-tag icon is readable in every theme.
+
 ## v0.21.6 - Web security headers, CI and maintenance
 
 - **security: enforced Content Security Policy on web**, with stricter security headers.
