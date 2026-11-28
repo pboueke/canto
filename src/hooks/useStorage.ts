@@ -323,6 +323,7 @@ export function useJournalOverview(id: string | undefined, derivedKey?: Uint8Arr
         return result;
       } catch (err) {
         if (requestVersion === requestVersionRef.current) {
+          setOverview(null);
           setError(err instanceof Error ? err : new Error(String(err)));
           setStatus('error');
         }
@@ -347,7 +348,18 @@ export function useJournalOverview(id: string | undefined, derivedKey?: Uint8Arr
 
   const refresh = useCallback(() => load(true), [load]);
 
-  return { overview, loading, error, status, migrationProgress, refresh };
+  // A result read under a previous key is hidden but not yet replaced: that is
+  // a reload in progress, never a settled "no journal" (which redirects home).
+  const pendingKeyChange = loaded.key !== keyIdentity && keyIdentity !== null;
+
+  return {
+    overview,
+    loading: loading || pendingKeyChange,
+    error,
+    status,
+    migrationProgress,
+    refresh,
+  };
 }
 
 export function usePage(

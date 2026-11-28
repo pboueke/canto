@@ -658,6 +658,8 @@ describe('Plan 21.1 Batch 1 — Password, Re-encryption, Modal & Zero-Key E2E', 
     });
     expect(screen.queryByTestId('journal-locked')).toBeNull();
     expect(screen.queryByText(t.privacy.locked)).toBeNull();
+    // On a device a redirect home unmounts the result before the user sees it.
+    expect(mockRouterReplace).not.toHaveBeenCalledWith('/');
     screen.unmount();
     await act(async () => {
       await new Promise((r) => setTimeout(r, 30));
