@@ -181,4 +181,44 @@ describe('retryWithBackoff', () => {
     expect(result.ok).toBe(false);
     expect(fn).toHaveBeenCalledTimes(5);
   });
+
+  it('never starts an attempt once its signal is aborted (M10)', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const fn = jest.fn().mockResolvedValue('ok');
+
+    await expect(
+      retryWithBackoff(fn, { attempts: 3, delaysMs: [100], signal: controller.signal }),
+    ).rejects.toThrow('Retry cancelled');
+    expect(fn).not.toHaveBeenCalled();
+  });
+
+  it('rejects a pending backoff wait as soon as its signal aborts (M10)', async () => {
+    const controller = new AbortController();
+    const fn = jest.fn().mockRejectedValue(new Error('transient'));
+
+    const promise = retryWithBackoff(fn, {
+      attempts: 3,
+      delaysMs: [10_000],
+      signal: controller.signal,
+    });
+    const rejection = expect(promise).rejects.toThrow('Retry cancelled');
+    await jest.advanceTimersByTimeAsync(0);
+    controller.abort();
+    await rejection;
+    expect(fn).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not retry an attempt whose signal aborted while it ran (M10)', async () => {
+    const controller = new AbortController();
+    const fn = jest.fn(async () => {
+      controller.abort();
+      throw new Error('aborted fetch');
+    });
+
+    await expect(
+      retryWithBackoff(fn, { attempts: 3, delaysMs: [100], signal: controller.signal }),
+    ).rejects.toThrow('aborted fetch');
+    expect(fn).toHaveBeenCalledTimes(1);
+  });
 });

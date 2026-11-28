@@ -355,9 +355,14 @@ describe('GDrive sync E2E (web platform)', () => {
 
     const consoleSpy = jest.spyOn(console, 'warn').mockImplementation();
     const engine = new SyncEngine(local, store);
-    const result = await engine.sync('j1', SYNC_KEY);
+    // The corrupted page is surfaced instead of reporting a complete sync (H14)...
+    await expect(engine.sync('j1', SYNC_KEY)).rejects.toMatchObject({
+      name: 'SyncIncompleteError',
+      failedPages: 1,
+    });
 
-    expect(result.downloaded).toContain('p1');
+    // ...but every readable page is still downloaded.
+    expect((await local.getPage('j1', 'p1'))?.text).toBe(p1.text);
     consoleSpy.mockRestore();
   });
 

@@ -159,6 +159,8 @@ describe('GDriveRemoteStore chunk upload prewarm', () => {
       TOKEN,
       expect.objectContaining({ name: existingName }),
       'chunk-0',
+      'drive',
+      undefined,
     );
   });
 

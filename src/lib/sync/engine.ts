@@ -1,6 +1,14 @@
 import type { Page, Attachment, JournalContent } from 'canto-data';
 import type { LocalStore } from '@/lib/storage/types';
-import type { PreparedChunkUploads, RemoteStore, SyncResult, SyncIndex } from './types';
+import type {
+  PreparedChunkUploads,
+  RegistryInfo,
+  RemoteJournalMeta,
+  RemoteStore,
+  SyncResult,
+  SyncIndex,
+} from './types';
+import { sha256 } from '@noble/hashes/sha2.js';
 import { aesGcmEncrypt, aesGcmDecrypt } from '@/lib/encryption/utils';
 import { safeJsonParse } from '@/lib/utils/json';
 import { finishSyncDebugTrace, recordSyncDebugPhase, startSyncDebugTrace } from './debug-trace';
@@ -25,6 +33,45 @@ export interface SyncOptions {
    * work. Takes precedence over the legacy count option above.
    */
   rendererWorkLedger?: RendererWorkLedger;
+  /**
+   * `SyncResult.metadataDigest` from this device's previous successful sync.
+   * Lets a run tell "metadata changed elsewhere" (pull) from "changed here"
+   * (push) without a metadata timestamp in the journal schema.
+   */
+  previousMetadataDigest?: string;
+}
+
+type JournalMetadata = Omit<JournalContent, 'pages'>;
+
+/** Key-sorted JSON so equal metadata always produces the same digest. */
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+  if (value && typeof value === 'object') {
+    const entries = Object.entries(value as Record<string, unknown>)
+      .filter(([, v]) => v !== undefined)
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalJson(v)}`).join(',')}}`;
+  }
+  return JSON.stringify(value) ?? 'null';
+}
+
+function metadataDigest(metadata: JournalMetadata): string {
+  return Array.from(sha256(new TextEncoder().encode(canonicalJson(metadata))))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+/**
+ * Error text for logs and UI state; never the error object or its stack.
+ * Known private values (attachment paths and file names) are masked because
+ * lower layers may echo them in their messages.
+ */
+function errorSummary(error: unknown, ...privateValues: (string | undefined)[]): string {
+  let text = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+  for (const value of privateValues) {
+    if (value) text = text.split(value).join('…');
+  }
+  return text;
 }
 
 interface AttachmentUploadOutcome {
@@ -74,10 +121,10 @@ function chunkByteLength(attachment: Attachment, index: number): number {
     index < 0 ||
     index >= content.chunkCount
   ) {
-    throw new Error(`Invalid chunk descriptor for attachment: ${attachment.name}`);
+    throw new Error(`Invalid chunk descriptor for attachment: ${attachment.id}`);
   }
   const remaining = content.byteLength - index * content.chunkSize;
-  if (remaining < 1) throw new Error(`Invalid chunk descriptor for attachment: ${attachment.name}`);
+  if (remaining < 1) throw new Error(`Invalid chunk descriptor for attachment: ${attachment.id}`);
   return Math.min(content.chunkSize, remaining);
 }
 
@@ -110,15 +157,34 @@ export function isSyncCancelledError(error: unknown): error is SyncCancelledErro
   return error instanceof SyncCancelledError;
 }
 
-/** The remote key changed while this device still holds the previous key. */
+/**
+ * The remote key differs from this device's key and this device cannot prove
+ * that it made the change. Messages never include the (private) journal title.
+ */
 export class SyncPasswordChangedElsewhereError extends Error {
-  constructor(title: string) {
+  constructor() {
     super(
-      `Sync aborted: the password for "${title}" was changed on another device. ` +
+      "Sync aborted: this journal's password was changed on another device. " +
         'Remove this journal locally and re-import it from cloud to continue syncing.',
     );
     this.name = 'SyncPasswordChangedElsewhereError';
   }
+}
+
+/**
+ * Some remote pages or attachments could not be downloaded. Completed work is
+ * still published, but the run must not be reported (or timestamped) as a
+ * complete sync.
+ */
+export class SyncIncompleteError extends Error {
+  constructor(readonly failedPages: number) {
+    super(`Sync incomplete: ${failedPages} remote page(s) could not be downloaded. Please retry.`);
+    this.name = 'SyncIncompleteError';
+  }
+}
+
+export function isSyncIncompleteError(error: unknown): error is SyncIncompleteError {
+  return error instanceof SyncIncompleteError;
 }
 
 export function isSyncPasswordChangedElsewhereError(
@@ -337,7 +403,7 @@ export class SyncEngine {
           ? await this.local.getAttachmentStorageSize(att.path)
           : { status: 'unknown' as const };
         if (stored.status === 'missing') {
-          console.warn(`[Sync] Missing local attachment: ${att.path} (page ${page.id})`);
+          console.warn(`[Sync] Missing local attachment ${att.id} (page ${page.id})`);
           return;
         }
         const size = att.size ?? (stored.status === 'known' ? stored.bytes : undefined);
@@ -356,18 +422,18 @@ export class SyncEngine {
           : await this.local.getAttachment(att.path);
         assertNotCancelled(signal);
         if (!data) {
-          console.warn(`[Sync] Missing local attachment: ${att.path} (page ${page.id})`);
+          console.warn(`[Sync] Missing local attachment ${att.id} (page ${page.id})`);
           return;
         }
         const encrypted = await aesGcmEncrypt(data, syncKey);
         assertNotCancelled(signal);
-        await this.remote.uploadAttachment(journalId, att.path, encrypted);
+        await this.remote.uploadAttachment(journalId, att.path, encrypted, signal);
         assertNotCancelled(signal);
       } catch (err) {
         if (isSyncCancelledError(err)) throw err;
-        const message = err instanceof Error ? err.message : String(err);
         throw new Error(
-          `[Sync] Failed to upload attachment ${att.path} (page ${page.id}): ${message}. ` +
+          `[Sync] Failed to upload attachment ${att.id} (page ${page.id}): ` +
+            `${errorSummary(err, att.path, att.name)}. ` +
             'Please retry sync.',
         );
       }
@@ -379,16 +445,33 @@ export class SyncEngine {
     return { complete: !deferred && !checkpointed, checkpointed };
   }
 
-  /** Download all attachments for a page from remote, decrypting with syncKey. */
+  /**
+   * Download all attachments for a page from remote, decrypting with syncKey.
+   * On Web, chunk downloads reserve renderer work first; a page whose chunks
+   * cannot all be reserved is left for a fresh renderer (`checkpointed`).
+   */
   private async downloadPageAttachments(
     journalId: string,
     page: Page,
     syncKey: Uint8Array,
     warnings: SyncResult['warnings'],
     signal?: AbortSignal,
-  ): Promise<boolean> {
+    budget?: ChunkUploadBudget,
+  ): Promise<'complete' | 'deferred' | 'checkpointed'> {
     const atts = pageAttachments(page);
     let deferred = false;
+    let checkpointed = false;
+    if (budget) {
+      for (const att of atts) {
+        if (att.content?.format !== 'canto-chunked-v1' || !att.content.generation) continue;
+        const indexes = Array.from({ length: att.content.chunkCount }, (_, index) => index);
+        if (budget.exhausted || budget.reserve(att, indexes).size < indexes.length) {
+          checkpointed = true;
+          break;
+        }
+      }
+      if (checkpointed) return 'checkpointed';
+    }
     await parallel(
       atts,
       async (att) => {
@@ -422,7 +505,7 @@ export class SyncEngine {
                 index,
                 signal,
               );
-              if (!encrypted) throw new Error(`Attachment chunk not found: ${att.name} #${index}`);
+              if (!encrypted) throw new Error(`Attachment chunk not found: ${att.id} #${index}`);
               const data = await aesGcmDecrypt(encrypted, syncKey);
               assertNotCancelled(signal);
               yield data;
@@ -454,10 +537,10 @@ export class SyncEngine {
         }
         const filename = filenameFromPath(att.path);
         const remotePath = this.remote.buildRemotePath(journalId, filename);
-        const encrypted = await this.remote.downloadAttachment(remotePath);
+        const encrypted = await this.remote.downloadAttachment(remotePath, signal);
         assertNotCancelled(signal);
         if (!encrypted) {
-          throw new Error(`[Sync] Attachment not found on remote: ${remotePath} (page ${page.id})`);
+          throw new Error(`[Sync] Attachment ${att.id} not found on remote (page ${page.id})`);
         }
         let data = await aesGcmDecrypt(encrypted, syncKey);
         assertNotCancelled(signal);
@@ -479,7 +562,134 @@ export class SyncEngine {
       },
       ATTACHMENT_CONCURRENCY,
     );
-    return !deferred;
+    return deferred ? 'deferred' : 'complete';
+  }
+
+  /**
+   * Best-effort removal of a deleted page's remote attachments after its
+   * tombstone is published. A failure only leaves unreachable remote data.
+   */
+  private async deleteRemotePageAttachments(
+    journalId: string,
+    page: Page,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    for (const att of pageAttachments(page)) {
+      try {
+        if (att.content?.format === 'canto-chunked-v1') {
+          if (!att.content.generation || !this.remote.deleteAttachmentChunk) continue;
+          for (let index = 0; index < att.content.chunkCount; index++) {
+            assertNotCancelled(signal);
+            await this.remote.deleteAttachmentChunk(
+              journalId,
+              att.id,
+              att.content.generation,
+              index,
+              signal,
+            );
+          }
+        } else {
+          await this.remote.deleteAttachment(
+            this.remote.buildRemotePath(journalId, filenameFromPath(att.path)),
+            signal,
+          );
+        }
+      } catch (err) {
+        if (isSyncCancelledError(err) || signal?.aborted) throw err;
+        console.warn(
+          `[Sync] Deferred remote attachment cleanup ${att.id} (page ${page.id}):`,
+          errorSummary(err),
+        );
+      }
+    }
+  }
+
+  /** Decrypt the newest remote meta.json; unreadable metadata is treated as absent. */
+  private async readRemoteMetadata(
+    journalId: string,
+    syncKey: Uint8Array,
+    signal?: AbortSignal,
+  ): Promise<JournalMetadata | null> {
+    const encrypted = await this.remote.downloadJournalMeta(journalId, signal);
+    assertNotCancelled(signal);
+    if (!encrypted) return null;
+    try {
+      return safeJsonParse<JournalMetadata>(
+        await aesGcmDecrypt(encrypted, syncKey),
+        `journal:${journalId} remote metadata`,
+      );
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Publish journal metadata three-way against the digest recorded by this
+   * device's previous successful sync: identical copies are left alone, a
+   * change made only elsewhere is pulled, and anything else is pushed. The
+   * registry is rewritten only when its plain fields differ. Returns the
+   * digest of the metadata both sides now share.
+   */
+  private async publishJournalMetadata(
+    journalId: string,
+    localMetadata: JournalMetadata,
+    localKey: Uint8Array | undefined,
+    syncKey: Uint8Array,
+    remoteJournal: RemoteJournalMeta | undefined,
+    forceUpload: boolean,
+    previousDigest: string | undefined,
+    signal?: AbortSignal,
+  ): Promise<string> {
+    const localDigest = metadataDigest(localMetadata);
+    let published = localMetadata;
+    let uploadMeta = true;
+    if (!forceUpload) {
+      const remote = await this.readRemoteMetadata(journalId, syncKey, signal);
+      if (remote) {
+        const remoteDigest = metadataDigest(remote);
+        if (remoteDigest === localDigest) {
+          uploadMeta = false;
+        } else if (
+          previousDigest != null &&
+          localDigest === previousDigest &&
+          this.local.saveJournalMetadata
+        ) {
+          // Unchanged here since the last sync, so the remote change is newer.
+          // Key fields always remain this device's verified values.
+          published = {
+            ...remote,
+            id: localMetadata.id,
+            secure: localMetadata.secure,
+            salt: localMetadata.salt,
+            kdfIterations: localMetadata.kdfIterations,
+          };
+          await this.local.saveJournalMetadata(published, localKey);
+          assertNotCancelled(signal);
+          uploadMeta = metadataDigest(published) !== remoteDigest;
+        }
+      }
+    }
+
+    const registry: RegistryInfo = {
+      title: published.title,
+      encrypted: published.secure,
+      salt: published.salt,
+      kdfIterations: published.kdfIterations,
+    };
+    const registryCurrent =
+      !!remoteJournal &&
+      remoteJournal.title === registry.title &&
+      remoteJournal.encrypted === registry.encrypted &&
+      remoteJournal.salt === registry.salt &&
+      remoteJournal.kdfIterations === registry.kdfIterations;
+    if (uploadMeta || !registryCurrent) {
+      const encryptedMeta = uploadMeta
+        ? await aesGcmEncrypt(JSON.stringify(published), syncKey)
+        : null;
+      assertNotCancelled(signal);
+      await this.remote.uploadJournalMeta(journalId, encryptedMeta, registry, signal);
+    }
+    return metadataDigest(published);
   }
 
   /**
@@ -559,7 +769,7 @@ export class SyncEngine {
       // When they differ we must determine whether the local user just changed the
       // password (push) or another device changed it (abort to avoid corrupting
       // remote with stale data).
-      const remoteJournals = await this.remote.listRemoteJournals();
+      const remoteJournals = await this.remote.listRemoteJournals(signal);
       assertNotCancelled(signal);
       const remoteJournal = remoteJournals.find((j) => j.id === journalId);
       const saltMismatch =
@@ -578,6 +788,13 @@ export class SyncEngine {
         remoteJournal.kdfIterations !== localMetadata.kdfIterations;
       const keyMetadataMismatch = saltMismatch || encryptedMismatch || kdfMismatch;
 
+      if (keyMetadataMismatch && previousRemoteSalt == null) {
+        // Without a recorded remote salt this device cannot prove that it made
+        // the key change. Re-encrypting the remote copy could destroy another
+        // device's journal, so fail closed and let the user re-import.
+        throw new SyncPasswordChangedElsewhereError();
+      }
+
       if (saltMismatch && previousRemoteSalt != null) {
         // We have history. Use it to disambiguate who changed the salt.
         const localChanged = localMetadata.salt !== previousRemoteSalt;
@@ -587,13 +804,13 @@ export class SyncEngine {
           // Local hasn't changed since last sync, but remote differs — another
           // device rotated the key. Aborting prevents us from clobbering the
           // remote with our stale data.
-          throw new SyncPasswordChangedElsewhereError(localMetadata.title);
+          throw new SyncPasswordChangedElsewhereError();
         }
         if (localChanged && remoteChanged) {
           // Both sides diverged from the last-known state — conflict, can't auto-resolve.
           throw new Error(
-            `Sync aborted: the password for "${localMetadata.title}" was changed on another ` +
-              `device AND locally (conflict). Remove this journal locally and re-import.`,
+            "Sync aborted: this journal's password was changed on another device AND locally " +
+              '(conflict). Remove this journal locally and re-import.',
           );
         }
         // Otherwise: localChanged=true && remoteChanged=false → local rotated key, push it.
@@ -607,7 +824,7 @@ export class SyncEngine {
         // Backward compatibility for <= 0.21.0 clients that removed a password
         // without rotating salt: a still-secure device must treat a passwordless
         // remote as changed elsewhere instead of rolling it back.
-        throw new SyncPasswordChangedElsewhereError(localMetadata.title);
+        throw new SyncPasswordChangedElsewhereError();
       }
       const keyChanged = keyMetadataMismatch;
       // Download remote sync index exactly once for timestamp comparison and
@@ -616,7 +833,7 @@ export class SyncEngine {
         ? await this.remote.openSyncIndexPublication(journalId, signal)
         : undefined;
       const remoteIndex =
-        publication?.initial ?? (await this.remote.downloadSyncIndex(journalId)) ?? {};
+        publication?.initial ?? (await this.remote.downloadSyncIndex(journalId, signal)) ?? {};
       assertNotCancelled(signal);
 
       // Older clients could publish new registry metadata before every page
@@ -639,7 +856,7 @@ export class SyncEngine {
         });
         if (canary) {
           const [pageId] = canary;
-          const encryptedPage = await this.remote.downloadPage(journalId, pageId);
+          const encryptedPage = await this.remote.downloadPage(journalId, pageId, signal);
           if (encryptedPage) {
             try {
               safeJsonParse<Page>(
@@ -663,6 +880,15 @@ export class SyncEngine {
           : !requiresFullRemoteReupload && options?.newChunkUploadBudget != null
             ? new NewChunkUploadBudget(options.newChunkUploadBudget)
             : undefined;
+      // Downloads only draw on the Web renderer ledger; the count option is an
+      // upload allowance for non-Web callers.
+      const downloadBudget = options?.rendererWorkLedger
+        ? new RendererChunkUploadBudget(options.rendererWorkLedger)
+        : undefined;
+      // Non-secure journals stay device-encrypted only on disk; the empty-
+      // password sync key is a transport key, never a local password layer.
+      const localKey = localMetadata.secure ? syncKey : undefined;
+      const downloadFailures: string[] = [];
 
       const loadedLocalPages = new Map<string, Page | null>();
       const loadLocalPage = async (pageId: string): Promise<Page | null> => {
@@ -712,6 +938,19 @@ export class SyncEngine {
           throw new Error(
             `Sync aborted: password rotation requires remote page ${remoteOnlyPageId} to be ` +
               'available locally before publishing the new key.',
+          );
+        }
+        // Re-uploading an older local copy under the new key would discard a
+        // newer remote edit, and the index would keep advertising the newer
+        // revision forever (every later run downloads the stale page again).
+        const newerRemotePageId = Object.entries(remoteIndex).find(([pageId, entry]) => {
+          const local = localPages.get(pageId);
+          return !entry.deleted && !!local && entry.modified > local.modified;
+        })?.[0];
+        if (newerRemotePageId) {
+          throw new Error(
+            `Sync aborted: remote page ${newerRemotePageId} has newer edits from another ` +
+              "device. They must reach this device before the journal's password can change.",
           );
         }
       }
@@ -820,23 +1059,98 @@ export class SyncEngine {
         // published page is retained. The provider still owns conditional
         // update semantics; this merge prevents a checkpoint from blindly
         // replacing entries that arrived since this run's initial snapshot.
-        const latest = (await this.remote.downloadSyncIndex(journalId)) ?? {};
+        const latest = (await this.remote.downloadSyncIndex(journalId, signal)) ?? {};
         assertNotCancelled(signal);
         mergeLatestRemoteIndex(latest);
-        await this.remote.uploadSyncIndex(journalId, nextIndex);
+        await this.remote.uploadSyncIndex(journalId, nextIndex, signal);
         assertNotCancelled(signal);
-      };
-      const checkpointCompletedPage = async (): Promise<boolean> => {
-        if (!chunkBudget) return false;
-        // With an immutable publication session the completed page has already
-        // crossed its visibility boundary. Do not call a budget boundary just
-        // because the allowance was exactly consumed: a later page must prove
-        // that missing work remains before this run becomes checkpointed.
-        return false;
       };
       const finalizeCheckpoint = async () => {
         if (indexHasChanges()) await uploadMergedSyncIndex(false);
       };
+
+      /** The user may have saved after the snapshot; never overwrite that edit. */
+      const localUnchangedSinceSnapshot = async (pageId: string): Promise<boolean> => {
+        const expected = localPages.get(pageId);
+        const current = await this.local.getPage(journalId, pageId, syncKey);
+        assertNotCancelled(signal);
+        if (!expected) return current == null;
+        return (
+          !!current &&
+          current.modified === expected.modified &&
+          Boolean(current.deleted) === Boolean(expected.deleted)
+        );
+      };
+
+      /** Upload the snapshot revision of one local page and publish its index row. */
+      const uploadLocalPage = async (
+        pageId: string,
+        state: { modified: number; deleted?: boolean },
+      ): Promise<void> => {
+        const page = await loadLocalPage(pageId);
+        if (!page) {
+          if (requiresFullRemoteReupload) {
+            throw new Error(
+              `Sync aborted: local page ${pageId} changed while repairing remote encryption.`,
+            );
+          }
+          return;
+        }
+        const attachmentOutcome = await this.uploadPageAttachments(
+          journalId,
+          page,
+          syncKey,
+          result.warnings,
+          signal,
+          chunkBudget,
+          preparedChunkUploads,
+        );
+        if (!attachmentOutcome.complete) {
+          // A spent Web renderer defers only this page's chunk work; pages
+          // without pending chunks continue to sync in this run.
+          if (attachmentOutcome.checkpointed) result.checkpointed = true;
+          return;
+        }
+        assertNotCancelled(signal);
+        const encrypted = await aesGcmEncrypt(JSON.stringify(page), syncKey);
+        assertNotCancelled(signal);
+        await this.remote.uploadPage(journalId, pageId, encrypted, signal);
+        assertNotCancelled(signal);
+        await publishCompletedPage(pageId, state);
+        // Retain prior published generations: see the race-safety note above.
+        result.uploaded.push(pageId);
+      };
+
+      /** Pull one remote page unless the local copy changed since the snapshot. */
+      const downloadRemotePage = async (pageId: string): Promise<void> => {
+        try {
+          const encryptedPage = await this.remote.downloadPage(journalId, pageId, signal);
+          if (!encryptedPage) return;
+          const decrypted = await aesGcmDecrypt(encryptedPage, syncKey);
+          const downloaded = safeJsonParse<Page>(decrypted, `page:${pageId}`);
+          if (!(await localUnchangedSinceSnapshot(pageId))) return;
+          const attachments = await this.downloadPageAttachments(
+            journalId,
+            downloaded,
+            syncKey,
+            result.warnings,
+            signal,
+            downloadBudget,
+          );
+          if (attachments === 'checkpointed') result.checkpointed = true;
+          if (attachments !== 'complete') return;
+          assertNotCancelled(signal);
+          if (!(await localUnchangedSinceSnapshot(pageId))) return;
+          await this.local.savePage(journalId, downloaded, localKey, true);
+          assertNotCancelled(signal);
+          result.downloaded.push(pageId);
+        } catch (err) {
+          if (isSyncCancelledError(err) || signal?.aborted) throw err;
+          console.warn(`[Sync] Failed to download page ${pageId}:`, errorSummary(err));
+          downloadFailures.push(pageId);
+        }
+      };
+
       const total = allPageIds.size;
       let current = 0;
 
@@ -852,185 +1166,78 @@ export class SyncEngine {
             await publishCompletedPage(pageId, localPage);
             continue;
           }
-          const page = await loadLocalPage(pageId);
-          if (!page) continue;
-          const attachmentOutcome = await this.uploadPageAttachments(
-            journalId,
-            page,
-            syncKey,
-            result.warnings,
-            signal,
-            chunkBudget,
-            preparedChunkUploads,
-          );
-          if (!attachmentOutcome.complete) {
-            if (attachmentOutcome.checkpointed) {
-              await finalizeCheckpoint();
-              result.checkpointed = true;
-              traceOutcome = 'completed';
-              return result;
-            }
-            continue;
-          }
-          assertNotCancelled(signal);
-          const encrypted = await aesGcmEncrypt(JSON.stringify(page), syncKey);
-          assertNotCancelled(signal);
-          await this.remote.uploadPage(journalId, pageId, encrypted);
-          assertNotCancelled(signal);
-          await publishCompletedPage(pageId, localPage);
-          result.uploaded.push(pageId);
-          if (await checkpointCompletedPage()) return result;
+          await uploadLocalPage(pageId, localPage);
         } else if (!localPage && remoteEntry) {
           // Remote only: download
-          if (remoteEntry.deleted) continue;
-          try {
-            const encryptedPage = await this.remote.downloadPage(journalId, pageId);
-            if (encryptedPage) {
-              const decrypted = await aesGcmDecrypt(encryptedPage, syncKey);
-              const downloaded = safeJsonParse<Page>(decrypted, `page:${pageId}`);
-              if (
-                !(await this.downloadPageAttachments(
-                  journalId,
-                  downloaded,
-                  syncKey,
-                  result.warnings,
-                  signal,
-                ))
-              ) {
-                continue;
-              }
-              assertNotCancelled(signal);
-              await this.local.savePage(journalId, downloaded, syncKey, true);
-              assertNotCancelled(signal);
-              result.downloaded.push(pageId);
-            }
-          } catch (err) {
-            if (isSyncCancelledError(err)) throw err;
-            console.warn(`[Sync] Failed to download page ${pageId}:`, err);
-          }
+          if (!remoteEntry.deleted) await downloadRemotePage(pageId);
         } else if (localPage && remoteEntry) {
-          // Both exist: compare timestamps
+          // Both exist: deletions and edits are compared by revision in both
+          // directions; on a tie, deletion wins (matching the index merge).
           if (localPage.deleted && remoteEntry.deleted) {
             // Both deleted — retain the snapshot deletion marker.
             await publishCompletedPage(pageId, localPage);
             result.deleted.push(pageId);
           } else if (localPage.deleted) {
-            // Locally deleted, remote still exists: propagate deletion
-            await this.remote.deletePage(journalId, pageId);
+            if (localPage.modified < remoteEntry.modified) {
+              // The remote edit is newer than this deletion: restore it.
+              await downloadRemotePage(pageId);
+              continue;
+            }
+            await this.remote.deletePage(journalId, pageId, signal);
             assertNotCancelled(signal);
             await publishCompletedPage(pageId, localPage);
+            const tombstone = await this.local.getPage(journalId, pageId, syncKey);
+            if (tombstone) await this.deleteRemotePageAttachments(journalId, tombstone, signal);
             result.deleted.push(pageId);
           } else if (remoteEntry.deleted) {
-            // Remotely deleted, local still exists: propagate deletion
-            await this.local.deletePage(journalId, pageId, syncKey);
-            assertNotCancelled(signal);
-            result.deleted.push(pageId);
+            if (localPage.modified > remoteEntry.modified) {
+              // The local edit is newer than the remote deletion: republish it.
+              await uploadLocalPage(pageId, localPage);
+            } else if (await localUnchangedSinceSnapshot(pageId)) {
+              await this.local.deletePage(journalId, pageId, localKey);
+              assertNotCancelled(signal);
+              result.deleted.push(pageId);
+            }
           } else if (requiresFullRemoteReupload) {
             // A key change or repaired historical half-rotation requires every
             // page to be re-uploaded with the verified local encryption key.
-            const page = await loadLocalPage(pageId);
-            if (!page) {
-              throw new Error(
-                `Sync aborted: local page ${pageId} changed while repairing remote encryption.`,
-              );
-            }
-            const attachmentOutcome = await this.uploadPageAttachments(
-              journalId,
-              page,
-              syncKey,
-              result.warnings,
-              signal,
-            );
-            if (!attachmentOutcome.complete) continue;
-            assertNotCancelled(signal);
-            const encrypted = await aesGcmEncrypt(JSON.stringify(page), syncKey);
-            assertNotCancelled(signal);
-            await this.remote.uploadPage(journalId, pageId, encrypted);
-            assertNotCancelled(signal);
-            await publishCompletedPage(pageId, localPage);
-            result.uploaded.push(pageId);
+            await uploadLocalPage(pageId, localPage);
           } else if (localPage.modified === remoteEntry.modified) {
             // In sync, nothing to do
           } else if (localPage.modified > remoteEntry.modified) {
-            // Local is newer: upload
-            const page = await loadLocalPage(pageId);
-            if (!page) continue;
-            const attachmentOutcome = await this.uploadPageAttachments(
-              journalId,
-              page,
-              syncKey,
-              result.warnings,
-              signal,
-              chunkBudget,
-              preparedChunkUploads,
-            );
-            if (!attachmentOutcome.complete) {
-              if (attachmentOutcome.checkpointed) {
-                await finalizeCheckpoint();
-                result.checkpointed = true;
-                traceOutcome = 'completed';
-                return result;
-              }
-              continue;
-            }
-            assertNotCancelled(signal);
-            const encrypted = await aesGcmEncrypt(JSON.stringify(page), syncKey);
-            assertNotCancelled(signal);
-            await this.remote.uploadPage(journalId, pageId, encrypted);
-            assertNotCancelled(signal);
-            await publishCompletedPage(pageId, localPage);
-            // Retain prior published generations: see the race-safety note above.
-            result.uploaded.push(pageId);
-            if (await checkpointCompletedPage()) return result;
+            await uploadLocalPage(pageId, localPage);
           } else {
-            // Remote is newer: download
-            try {
-              const encryptedPage = await this.remote.downloadPage(journalId, pageId);
-              if (encryptedPage) {
-                const decrypted = await aesGcmDecrypt(encryptedPage, syncKey);
-                const downloaded = safeJsonParse<Page>(decrypted, `page:${pageId}`);
-                if (
-                  !(await this.downloadPageAttachments(
-                    journalId,
-                    downloaded,
-                    syncKey,
-                    result.warnings,
-                    signal,
-                  ))
-                ) {
-                  continue;
-                }
-                assertNotCancelled(signal);
-                await this.local.savePage(journalId, downloaded, syncKey, true);
-                assertNotCancelled(signal);
-                result.downloaded.push(pageId);
-              }
-            } catch (err) {
-              if (isSyncCancelledError(err)) throw err;
-              console.warn(`[Sync] Failed to download page ${pageId}:`, err);
-            }
+            await downloadRemotePage(pageId);
           }
         }
       }
 
-      // Upload encrypted journal metadata + registry LAST. Doing this after
-      // page re-uploads ensures atomic-ish key rotation: if the sync is
-      // interrupted mid-upload, the remote registry still has the old salt and
-      // the next sync will re-detect the key change and retry. Updating the
-      // registry first would leave the remote in a corrupted state (registry
-      // says "use new key" but pages are still encrypted with the old key).
-      assertNotCancelled(signal);
-      const encryptedMeta = await aesGcmEncrypt(JSON.stringify(localMetadata), syncKey);
-      assertNotCancelled(signal);
-      await this.remote.uploadJournalMeta(journalId, encryptedMeta, {
-        title: localMetadata.title,
-        encrypted: localMetadata.secure,
-        salt: localMetadata.salt,
-        kdfIterations: localMetadata.kdfIterations,
-      });
-      assertNotCancelled(signal);
-      await uploadMergedSyncIndex(true);
+      if (result.checkpointed) {
+        await finalizeCheckpoint();
+      } else {
+        // Upload encrypted journal metadata + registry LAST. Doing this after
+        // page re-uploads ensures atomic-ish key rotation: if the sync is
+        // interrupted mid-upload, the remote registry still has the old salt
+        // and the next sync will re-detect the key change and retry. Updating
+        // the registry first would leave the remote in a corrupted state
+        // (registry says "use new key" but pages are still encrypted with the
+        // old key).
+        assertNotCancelled(signal);
+        result.metadataDigest = await this.publishJournalMetadata(
+          journalId,
+          localMetadata,
+          localKey,
+          syncKey,
+          remoteJournal,
+          requiresFullRemoteReupload,
+          options?.previousMetadataDigest,
+          signal,
+        );
+        assertNotCancelled(signal);
+        await uploadMergedSyncIndex(true);
+      }
 
+      if (downloadFailures.length > 0) throw new SyncIncompleteError(downloadFailures.length);
       traceOutcome = 'completed';
       return result;
     } catch (error) {

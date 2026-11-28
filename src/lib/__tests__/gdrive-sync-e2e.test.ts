@@ -81,7 +81,8 @@ describe('GDrive sync E2E', () => {
     const result = await engine.sync('j1', SYNC_KEY);
 
     expect(result.downloaded).toContain('p1');
-    expect(local.savePage).toHaveBeenCalledWith('j1', p1, SYNC_KEY, true);
+    // Non-secure journals are written device-only (M11).
+    expect(local.savePage).toHaveBeenCalledWith('j1', p1, undefined, true);
   });
 
   it('conflict resolution: local newer wins', async () => {
@@ -132,7 +133,7 @@ describe('GDrive sync E2E', () => {
 
     expect(result.downloaded).toContain('p1');
     expect(result.uploaded).toHaveLength(0);
-    expect(local.savePage).toHaveBeenCalledWith('j1', remotePage, SYNC_KEY, true);
+    expect(local.savePage).toHaveBeenCalledWith('j1', remotePage, undefined, true);
   });
 
   it('local deletion propagates to remote', async () => {
@@ -182,7 +183,7 @@ describe('GDrive sync E2E', () => {
     const result = await engine.sync('j1', SYNC_KEY);
 
     expect(result.deleted).toContain('p1');
-    expect(local.deletePage).toHaveBeenCalledWith('j1', 'p1', SYNC_KEY);
+    expect(local.deletePage).toHaveBeenCalledWith('j1', 'p1', undefined);
   });
 
   it('attachment upload: local attachment gets gdrive:// path', async () => {
@@ -200,6 +201,8 @@ describe('GDrive sync E2E', () => {
       'test-token',
       expect.objectContaining({ name: 'img1.png' }),
       expect.any(String), // encrypted data
+      'drive',
+      undefined,
     );
   });
 
@@ -299,9 +302,19 @@ describe('GDrive sync E2E', () => {
 
     const consoleSpy = jest.spyOn(console, 'warn').mockImplementation();
     const engine = new SyncEngine(local, store);
-    const result = await engine.sync('j1', SYNC_KEY);
+    // The corrupted page is surfaced instead of reporting a complete sync (H14)...
+    await expect(engine.sync('j1', SYNC_KEY)).rejects.toMatchObject({
+      name: 'SyncIncompleteError',
+      failedPages: 1,
+    });
 
-    expect(result.downloaded).toContain('p1');
+    // ...but every readable page is still downloaded.
+    expect(local.savePage).toHaveBeenCalledWith(
+      'j1',
+      expect.objectContaining({ id: 'p1' }),
+      undefined,
+      true,
+    );
     consoleSpy.mockRestore();
   });
 

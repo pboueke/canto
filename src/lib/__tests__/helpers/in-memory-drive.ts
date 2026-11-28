@@ -19,18 +19,29 @@ export interface DriveFile {
   trashed: boolean;
 }
 
+export interface InMemoryDriveOptions {
+  /** Reject reads/updates of missing or trashed ids with `{ status: 404 }`, like Drive. */
+  strictNotFound?: boolean;
+}
+
+function driveNotFound(fileId: string): Error {
+  return Object.assign(new Error(`File not found: ${fileId}`), { status: 404 });
+}
+
 export class InMemoryDrive {
   private files = new Map<string, DriveFile>();
   private nextId = 1;
   private api: MockedApi;
+  private strictNotFound = false;
 
   constructor(mockedApi: MockedApi) {
     this.api = mockedApi;
   }
 
-  setup() {
+  setup(options: InMemoryDriveOptions = {}) {
     this.files.clear();
     this.nextId = 1;
+    this.strictNotFound = options.strictNotFound === true;
 
     this.api.listFiles.mockImplementation(async (_token: string, query: string, space?: string) => {
       const results: DriveFile[] = [];
@@ -73,14 +84,11 @@ export class InMemoryDrive {
     );
 
     this.api.getFileContent.mockImplementation(async (_token: string, fileId: string) => {
-      const file = this.files.get(fileId);
-      if (!file) throw new Error(`File not found: ${fileId}`);
-      return file.content;
+      return this.readable(fileId).content;
     });
 
     this.api.getFileContentWithEtag.mockImplementation(async (_token: string, fileId: string) => {
-      const file = this.files.get(fileId);
-      if (!file) throw new Error(`File not found: ${fileId}`);
+      const file = this.readable(fileId);
       return { content: file.content, etag: `"${file.revision}"` };
     });
 
@@ -94,6 +102,7 @@ export class InMemoryDrive {
         ifMatch?: string,
       ) => {
         const file = this.files.get(fileId);
+        if (this.strictNotFound && (!file || file.trashed)) throw driveNotFound(fileId);
         if (file && ifMatch && ifMatch !== `"${file.revision}"`) {
           throw Object.assign(new Error('precondition failed'), { status: 412 });
         }
@@ -114,6 +123,16 @@ export class InMemoryDrive {
       const file = this.files.get(fileId);
       if (file) file.trashed = true;
     });
+  }
+
+  private readable(fileId: string): DriveFile {
+    const file = this.files.get(fileId);
+    if (!file) {
+      if (this.strictNotFound) throw driveNotFound(fileId);
+      throw new Error(`File not found: ${fileId}`);
+    }
+    if (this.strictNotFound && file.trashed) throw driveNotFound(fileId);
+    return file;
   }
 
   /** Put a file directly into the simulated drive (for setting up remote state). */
@@ -143,6 +162,11 @@ export class InMemoryDrive {
 
   isTrashed(fileId: string): boolean {
     return this.files.get(fileId)?.trashed ?? false;
+  }
+
+  /** Every file, including trashed ones. */
+  dumpAll(): DriveFile[] {
+    return [...this.files.values()];
   }
 
   /** Get all non-trashed files (for debugging). */

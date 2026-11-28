@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 
 import {
@@ -26,6 +26,8 @@ interface GoogleAuthState {
   accessToken: string | null;
   /** Always returns a fresh token (Google Play Services handles refresh). Use this for API calls. */
   getAccessToken: () => Promise<string | null>;
+  /** Replace a token the API rejected (401); never returns that same cached token. */
+  refreshAccessToken: () => Promise<string | null>;
   isSignedIn: boolean;
   isLoading: boolean;
   signIn: () => Promise<void>;
@@ -39,6 +41,7 @@ const GoogleAuthCtx = createContext<GoogleAuthState>({
   user: null,
   accessToken: null,
   getAccessToken: async () => null,
+  refreshAccessToken: async () => null,
   isSignedIn: false,
   isLoading: true,
   signIn: async () => {},
@@ -65,16 +68,32 @@ export function GoogleAuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<GoogleUser | null>(null);
   const [accessToken, setAccessToken] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(hasValidCredentials);
+  const accessTokenRef = useRef<string | null>(null);
 
   const getAccessToken = useCallback(async (): Promise<string | null> => {
     try {
       const { accessToken: token } = await GoogleSignin.getTokens();
+      accessTokenRef.current = token;
       setAccessToken(token);
       return token;
     } catch {
       return null;
     }
   }, []);
+
+  // Android caches the access token; after Drive rejects it, getTokens()
+  // would return the same token until the cache entry is cleared.
+  const refreshAccessToken = useCallback(async (): Promise<string | null> => {
+    const stale = accessTokenRef.current;
+    if (stale) {
+      try {
+        await GoogleSignin.clearCachedAccessToken(stale);
+      } catch {
+        // Best-effort; getTokens() still reports the current token state.
+      }
+    }
+    return getAccessToken();
+  }, [getAccessToken]);
 
   const setUserFromSignIn = useCallback(
     (data: { user: { email: string; name: string | null; photo: string | null } }) => {
@@ -144,6 +163,7 @@ export function GoogleAuthProvider({ children }: { children: ReactNode }) {
     } catch {
       // Best-effort
     }
+    accessTokenRef.current = null;
     setUser(null);
     setAccessToken(null);
   }, []);
@@ -154,6 +174,7 @@ export function GoogleAuthProvider({ children }: { children: ReactNode }) {
         user,
         accessToken,
         getAccessToken,
+        refreshAccessToken,
         isSignedIn: !!accessToken,
         isLoading,
         signIn,

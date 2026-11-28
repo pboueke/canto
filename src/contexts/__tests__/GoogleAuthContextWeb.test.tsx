@@ -202,7 +202,7 @@ describe('GoogleAuthContext.web', () => {
     });
   });
 
-  it('clears stored session when token is expired', async () => {
+  it('keeps a retained session (but not the expired token) when the token is expired', async () => {
     const stored = {
       accessToken: 'expired-token',
       tokenExpiresAt: Date.now() - 1000, // already expired
@@ -215,11 +215,13 @@ describe('GoogleAuthContext.web', () => {
     const { result } = renderHook(() => useGoogleAuth(), { wrapper });
     await act(async () => {});
 
+    // Access tokens expire after ~1 h; the session lasts its retention period (H13).
     expect(result.current.isSignedIn).toBe(false);
-    expect(storageMap.has('canto-google-auth')).toBe(false);
+    expect(result.current.user).toEqual({ email: 'u@t.com', name: 'U' });
+    expect(storageMap.has('canto-google-auth')).toBe(true);
   });
 
-  it('clears stored session when fetchUserInfo returns not ok', async () => {
+  it('drops a rejected stored token when fetchUserInfo returns not ok', async () => {
     const stored = {
       accessToken: 'bad-token',
       tokenExpiresAt: Date.now() + 3600_000,

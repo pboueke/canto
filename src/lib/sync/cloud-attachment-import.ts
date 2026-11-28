@@ -1,5 +1,6 @@
 import type { Attachment, Page } from 'canto-data';
 import { aesGcmDecrypt } from '@/lib/encryption/utils';
+import { LEGACY_ATTACHMENT_MEMORY_LIMIT_BYTES } from '@/lib/storage/attachment-content';
 import type { LocalStore } from '@/lib/storage/types';
 import type { RemoteStore } from './types';
 
@@ -8,7 +9,7 @@ import type { RemoteStore } from './types';
  * the same conservative boundary as legacy sync; descriptor-bearing content
  * always uses the bounded chunk path instead.
  */
-export const LEGACY_CLOUD_IMPORT_LIMIT_BYTES = 512 * 1024;
+export const LEGACY_CLOUD_IMPORT_LIMIT_BYTES = LEGACY_ATTACHMENT_MEMORY_LIMIT_BYTES;
 const CHUNK_DOWNLOAD_CONCURRENCY = 2;
 
 export interface CloudAttachmentImportWarning {
@@ -24,6 +25,8 @@ interface CloudAttachmentImportOptions {
   syncKey: Uint8Array;
   localStore: LocalStore;
   remoteStore: RemoteStore;
+  /** Cancels remaining downloads (e.g. when the import modal closes). */
+  signal?: AbortSignal;
 }
 
 async function boundedParallel<T>(
@@ -58,11 +61,16 @@ export async function downloadCloudPageAttachments({
   syncKey,
   localStore,
   remoteStore,
+  signal,
 }: CloudAttachmentImportOptions): Promise<CloudAttachmentImportWarning[]> {
   const warnings: CloudAttachmentImportWarning[] = [];
   const attachments = attachmentsForPage(page);
+  const throwIfAborted = () => {
+    if (signal?.aborted) throw new DOMException('Cloud import cancelled', 'AbortError');
+  };
 
   await boundedParallel(attachments, CHUNK_DOWNLOAD_CONCURRENCY, async (attachment) => {
+    throwIfAborted();
     if (attachment.content?.format === 'canto-chunked-v1') {
       if (!attachment.content.generation) {
         warnings.push({
@@ -73,20 +81,22 @@ export async function downloadCloudPageAttachments({
         return;
       }
       if (!localStore.saveAttachmentChunks || !remoteStore.downloadAttachmentChunk) {
-        throw new Error(`Chunked attachment transfer is unavailable: ${attachment.name}`);
+        throw new Error(`Chunked attachment transfer is unavailable: ${attachment.id}`);
       }
 
       const remote = remoteStore;
       async function* chunks(): AsyncGenerator<string> {
         for (let index = 0; index < attachment.content!.chunkCount; index++) {
+          throwIfAborted();
           const encrypted = await remote.downloadAttachmentChunk!(
             journalId,
             attachment.id,
             attachment.content!.generation,
             index,
+            signal,
           );
           if (!encrypted) {
-            throw new Error(`Attachment chunk not found: ${attachment.name} #${index}`);
+            throw new Error(`Attachment chunk not found: ${attachment.id} #${index}`);
           }
           yield aesGcmDecrypt(encrypted, syncKey);
         }
@@ -115,7 +125,8 @@ export async function downloadCloudPageAttachments({
 
     const filename = attachment.path.split('/').pop() ?? attachment.path;
     const remotePath = remoteStore.buildRemotePath(journalId, filename);
-    const encrypted = await remoteStore.downloadAttachment(remotePath);
+    const encrypted = await remoteStore.downloadAttachment(remotePath, signal);
+    throwIfAborted();
     if (!encrypted) {
       warnings.push({
         name: attachment.name,

@@ -35,6 +35,33 @@ function isDriveNotFound(error: unknown): boolean {
   );
 }
 
+/** New chunk generations are `generateUUID()` values; anything else is not one of ours. */
+const CHUNK_GENERATION = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const REGISTRY_WRITE_ATTEMPTS = 3;
+
+function isDrivePreconditionFailed(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'status' in error &&
+    (error as { status: unknown }).status === 412
+  );
+}
+
+/** Parse `chunk-v1-<attachmentId>-[<generation>-]<index>` for one exact attachment id. */
+function chunkGenerationFor(name: string, attachmentId: string): string | null | undefined {
+  const prefix = `chunk-v1-${attachmentId}-`;
+  if (!name.startsWith(prefix)) return undefined;
+  const rest = name.slice(prefix.length);
+  if (/^(?:0|[1-9]\d*)$/.test(rest)) return null;
+  const dash = rest.lastIndexOf('-');
+  if (dash <= 0) return undefined;
+  const generation = rest.slice(0, dash);
+  const index = rest.slice(dash + 1);
+  if (!CHUNK_GENERATION.test(generation) || !/^(?:0|[1-9]\d*)$/.test(index)) return undefined;
+  return generation;
+}
+
 interface RegistryEntry {
   id: string;
   title: string;
@@ -108,6 +135,8 @@ export class GDriveRemoteStore implements RemoteStore {
   private prewarmedChunkKeys = new Set<string>();
   /** Last merged index snapshot, used to write compact immutable deltas. */
   private syncIndexSnapshots = new Map<string, SyncIndex>();
+  /** In-process registry writers run one at a time. */
+  private registryQueue: Promise<void> = Promise.resolve();
 
   isRemotePath(path: string): boolean {
     return path.startsWith('gdrive://');
@@ -122,6 +151,10 @@ export class GDriveRemoteStore implements RemoteStore {
       throw new Error('[GDrive] Access token is required');
     }
     const isFirstConnect = this.accessToken === null;
+    // A replaced token must not keep a refresher registered in the request layer.
+    if (this.accessToken && this.accessToken !== credentials.accessToken) {
+      api.unregisterAccessTokenRefresher(this.accessToken);
+    }
     this.accessToken = credentials.accessToken;
     this.registerTokenRefresher();
     // Clear cache on first connection (stale entries from previous session)
@@ -180,7 +213,7 @@ export class GDriveRemoteStore implements RemoteStore {
 
   // ---------- registry (appDataFolder) ----------
 
-  private async getRegistryFileId(): Promise<string | null> {
+  private async getRegistryFileId(signal?: AbortSignal): Promise<string | null> {
     const cached = this.fileIdCache.get(REGISTRY_FILE);
     if (cached) return cached;
 
@@ -188,6 +221,7 @@ export class GDriveRemoteStore implements RemoteStore {
       this.token(),
       `name = '${escapeQuery(REGISTRY_FILE)}'`,
       'appDataFolder',
+      signal,
     );
     if (files.length > 0) {
       const newest = newestDriveFile(files);
@@ -197,32 +231,89 @@ export class GDriveRemoteStore implements RemoteStore {
     return null;
   }
 
-  private async readRegistry(): Promise<RegistryEntry[]> {
-    const fileId = await this.getRegistryFileId();
-    if (!fileId) return [];
-    const content = await api.getFileContent(this.token(), fileId);
-    return safeJsonParse<RegistryEntry[]>(content, 'registry');
+  /** Read the registry and its ETag, re-resolving a stale cached id once. */
+  private async readRegistryWithEtag(
+    signal?: AbortSignal,
+  ): Promise<{ fileId: string | null; entries: RegistryEntry[]; etag: string | null }> {
+    for (let attempt = 0; ; attempt++) {
+      const fileId = await this.getRegistryFileId(signal);
+      if (!fileId) return { fileId: null, entries: [], etag: null };
+      try {
+        const current = await api.getFileContentWithEtag(this.token(), fileId, signal);
+        return {
+          fileId,
+          entries: safeJsonParse<RegistryEntry[]>(current.content, 'registry'),
+          etag: current.etag,
+        };
+      } catch (error) {
+        if (attempt > 0 || !isDriveNotFound(error)) throw error;
+        this.fileIdCache.delete(REGISTRY_FILE);
+      }
+    }
   }
 
-  private async writeRegistry(entries: RegistryEntry[]): Promise<void> {
-    const content = JSON.stringify(entries);
-    const fileId = await this.getRegistryFileId();
-    if (fileId) {
-      await api.updateFile(this.token(), fileId, { name: REGISTRY_FILE }, content);
-    } else {
-      const created = await api.createFile(
-        this.token(),
-        { name: REGISTRY_FILE, mimeType: 'application/json' },
-        content,
-        'appDataFolder',
-      );
-      this.fileIdCache.set(REGISTRY_FILE, created.id);
-    }
+  private async readRegistry(signal?: AbortSignal): Promise<RegistryEntry[]> {
+    return (await this.readRegistryWithEtag(signal)).entries;
+  }
+
+  /**
+   * Serialize registry read-modify-writes in this process and make them
+   * conditional across devices. The mutator re-runs against the latest copy
+   * after a 412, so concurrent journal registrations merge instead of the
+   * last writer erasing the others.
+   */
+  private updateRegistry(
+    mutate: (entries: RegistryEntry[]) => RegistryEntry[] | null,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const run = this.registryQueue.then(async () => {
+      for (let attempt = 0; attempt < REGISTRY_WRITE_ATTEMPTS; attempt++) {
+        const { fileId, entries, etag } = await this.readRegistryWithEtag(signal);
+        const next = mutate(entries.map((entry) => ({ ...entry })));
+        if (!next) return;
+        const content = JSON.stringify(next);
+        if (!fileId) {
+          const created = await api.createFile(
+            this.token(),
+            { name: REGISTRY_FILE, mimeType: 'application/json' },
+            content,
+            'appDataFolder',
+            signal,
+          );
+          this.fileIdCache.set(REGISTRY_FILE, created.id);
+          return;
+        }
+        try {
+          await api.updateFile(
+            this.token(),
+            fileId,
+            { name: REGISTRY_FILE },
+            content,
+            signal,
+            etag ?? undefined,
+          );
+          return;
+        } catch (error) {
+          if (isDriveNotFound(error)) {
+            this.fileIdCache.delete(REGISTRY_FILE);
+            continue;
+          }
+          if (!isDrivePreconditionFailed(error)) throw error;
+        }
+      }
+      throw new Error('Journal registry changed concurrently; please retry sync.');
+    });
+    this.registryQueue = run.catch(() => undefined);
+    return run;
   }
 
   // ---------- folder resolution ----------
 
-  private async getOrCreateFolder(name: string, parentId?: string): Promise<string> {
+  private async getOrCreateFolder(
+    name: string,
+    parentId?: string,
+    signal?: AbortSignal,
+  ): Promise<string> {
     const cacheKey = `folder:${parentId ?? 'root'}/${name}`;
     const cached = this.fileIdCache.get(cacheKey);
     if (cached) return cached;
@@ -231,7 +322,7 @@ export class GDriveRemoteStore implements RemoteStore {
     const inflight = this.folderInflight.get(cacheKey);
     if (inflight) return inflight;
 
-    const promise = this.resolveOrCreateFolder(name, cacheKey, parentId);
+    const promise = this.resolveOrCreateFolder(name, cacheKey, parentId, signal);
     this.folderInflight.set(cacheKey, promise);
     try {
       return await promise;
@@ -244,11 +335,14 @@ export class GDriveRemoteStore implements RemoteStore {
     name: string,
     cacheKey: string,
     parentId?: string,
+    signal?: AbortSignal,
   ): Promise<string> {
     const parentQuery = parentId ? ` and '${escapeQuery(parentId)}' in parents` : '';
     const files = await api.listFiles(
       this.token(),
       `name = '${escapeQuery(name)}' and mimeType = 'application/vnd.google-apps.folder' and trashed = false${parentQuery}`,
+      'drive',
+      signal,
     );
     if (files.length > 0) {
       const newest = newestDriveFile(files);
@@ -264,28 +358,30 @@ export class GDriveRemoteStore implements RemoteStore {
         parents: parentId ? [parentId] : undefined,
       },
       '',
+      'drive',
+      signal,
     );
     this.fileIdCache.set(cacheKey, created.id);
     return created.id;
   }
 
-  private async getRootFolderId(): Promise<string> {
-    return this.getOrCreateFolder(ROOT_FOLDER);
+  private async getRootFolderId(signal?: AbortSignal): Promise<string> {
+    return this.getOrCreateFolder(ROOT_FOLDER, undefined, signal);
   }
 
-  private async getJournalFolderId(journalId: string): Promise<string> {
-    const rootId = await this.getRootFolderId();
-    return this.getOrCreateFolder(journalId, rootId);
+  private async getJournalFolderId(journalId: string, signal?: AbortSignal): Promise<string> {
+    const rootId = await this.getRootFolderId(signal);
+    return this.getOrCreateFolder(journalId, rootId, signal);
   }
 
-  private async getPagesFolderId(journalId: string): Promise<string> {
-    const journalFolderId = await this.getJournalFolderId(journalId);
-    return this.getOrCreateFolder('pages', journalFolderId);
+  private async getPagesFolderId(journalId: string, signal?: AbortSignal): Promise<string> {
+    const journalFolderId = await this.getJournalFolderId(journalId, signal);
+    return this.getOrCreateFolder('pages', journalFolderId, signal);
   }
 
-  private async getAttachmentsFolderId(journalId: string): Promise<string> {
-    const journalFolderId = await this.getJournalFolderId(journalId);
-    return this.getOrCreateFolder('attachments', journalFolderId);
+  private async getAttachmentsFolderId(journalId: string, signal?: AbortSignal): Promise<string> {
+    const journalFolderId = await this.getJournalFolderId(journalId, signal);
+    return this.getOrCreateFolder('attachments', journalFolderId, signal);
   }
 
   // ---------- file helpers ----------
@@ -294,7 +390,11 @@ export class GDriveRemoteStore implements RemoteStore {
     return `file:${parentId}/${name}`;
   }
 
-  private async findFile(name: string, parentId: string): Promise<string | null> {
+  private async findFile(
+    name: string,
+    parentId: string,
+    signal?: AbortSignal,
+  ): Promise<string | null> {
     const cacheKey = this.fileCacheKey(name, parentId);
     const cached = this.fileIdCache.get(cacheKey);
     if (cached) return cached;
@@ -302,6 +402,8 @@ export class GDriveRemoteStore implements RemoteStore {
     const files = await api.listFiles(
       this.token(),
       `name = '${escapeQuery(name)}' and '${escapeQuery(parentId)}' in parents and trashed = false`,
+      'drive',
+      signal,
     );
     if (files.length > 0) {
       const newest = newestDriveFile(files);
@@ -311,6 +413,28 @@ export class GDriveRemoteStore implements RemoteStore {
     return null;
   }
 
+  /**
+   * Read one named file. Another device may have deleted or replaced it since
+   * its id was cached, so a 404 evicts the cached id and re-resolves once.
+   */
+  private async readFile(
+    name: string,
+    parentId: string,
+    signal?: AbortSignal,
+  ): Promise<string | null> {
+    const cacheKey = this.fileCacheKey(name, parentId);
+    for (let attempt = 0; ; attempt++) {
+      const fileId = await this.findFile(name, parentId, signal);
+      if (!fileId) return null;
+      try {
+        return await api.getFileContent(this.token(), fileId, signal);
+      } catch (error) {
+        if (attempt > 0 || !isDriveNotFound(error)) throw error;
+        this.fileIdCache.delete(cacheKey);
+      }
+    }
+  }
+
   private async upsertFile(
     name: string,
     parentId: string,
@@ -318,23 +442,44 @@ export class GDriveRemoteStore implements RemoteStore {
     mimeType = 'application/json',
     signal?: AbortSignal,
   ): Promise<void> {
-    const existingId = await this.findFile(name, parentId);
+    const cacheKey = this.fileCacheKey(name, parentId);
+    const existingId = await this.findFile(name, parentId, signal);
     if (existingId) {
-      if (signal)
+      try {
         await api.updateFile(this.token(), existingId, { name, mimeType }, content, signal);
-      else await api.updateFile(this.token(), existingId, { name, mimeType }, content);
-    } else {
-      const created = signal
-        ? await api.createFile(
-            this.token(),
-            { name, mimeType, parents: [parentId] },
-            content,
-            'drive',
-            signal,
-          )
-        : await api.createFile(this.token(), { name, mimeType, parents: [parentId] }, content);
-      this.fileIdCache.set(this.fileCacheKey(name, parentId), created.id);
+        return;
+      } catch (error) {
+        if (!isDriveNotFound(error)) throw error;
+        // Deleted elsewhere since it was cached: recreate it under its name.
+        this.fileIdCache.delete(cacheKey);
+        const replacement = await this.findFile(name, parentId, signal);
+        if (replacement) {
+          await api.updateFile(this.token(), replacement, { name, mimeType }, content, signal);
+          return;
+        }
+      }
     }
+    const created = await api.createFile(
+      this.token(),
+      { name, mimeType, parents: [parentId] },
+      content,
+      'drive',
+      signal,
+    );
+    this.fileIdCache.set(cacheKey, created.id);
+  }
+
+  /** Delete one named file; Drive treats an already-deleted id as success. */
+  private async deleteNamedFile(
+    name: string,
+    parentId: string,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const cacheKey = this.fileCacheKey(name, parentId);
+    const fileId = await this.findFile(name, parentId, signal);
+    if (!fileId) return;
+    await api.deleteFile(this.token(), fileId, signal);
+    this.fileIdCache.delete(cacheKey);
   }
 
   /**
@@ -381,8 +526,8 @@ export class GDriveRemoteStore implements RemoteStore {
 
   // ---------- RemoteStore implementation ----------
 
-  async listRemoteJournals(): Promise<RemoteJournalMeta[]> {
-    const registry = await this.readRegistry();
+  async listRemoteJournals(signal?: AbortSignal): Promise<RemoteJournalMeta[]> {
+    const registry = await this.readRegistry(signal);
     return registry.map((entry) => ({
       id: entry.id,
       title: entry.title,
@@ -395,17 +540,16 @@ export class GDriveRemoteStore implements RemoteStore {
 
   async uploadJournalMeta(
     journalId: string,
-    encryptedMeta: string,
+    encryptedMeta: string | null,
     registry: RegistryInfo,
+    signal?: AbortSignal,
   ): Promise<void> {
-    const journalFolderId = await this.getJournalFolderId(journalId);
+    if (encryptedMeta !== null) {
+      const journalFolderId = await this.getJournalFolderId(journalId, signal);
+      await this.upsertFile('meta.json', journalFolderId, encryptedMeta, undefined, signal);
+    }
 
-    // Write encrypted meta.json
-    await this.upsertFile('meta.json', journalFolderId, encryptedMeta);
-
-    // Update registry with plain metadata
-    const entries = await this.readRegistry();
-    const existing = entries.findIndex((e) => e.id === journalId);
+    // Update registry with plain metadata, merged against the latest copy.
     const entry: RegistryEntry = {
       id: journalId,
       title: registry.title,
@@ -413,47 +557,61 @@ export class GDriveRemoteStore implements RemoteStore {
       salt: registry.salt,
       kdfIterations: registry.kdfIterations,
     };
-    if (existing >= 0) {
-      entries[existing] = entry;
-    } else {
-      entries.push(entry);
-    }
-    await this.writeRegistry(entries);
+    await this.updateRegistry((entries) => {
+      const existing = entries.findIndex((e) => e.id === journalId);
+      if (existing >= 0) entries[existing] = entry;
+      else entries.push(entry);
+      return entries;
+    }, signal);
   }
 
-  async downloadJournalMeta(journalId: string): Promise<string | null> {
-    return (await this.downloadJournalMetaCandidates(journalId))[0] ?? null;
+  async downloadJournalMeta(journalId: string, signal?: AbortSignal): Promise<string | null> {
+    return (await this.downloadJournalMetaCandidates(journalId, signal))[0] ?? null;
   }
 
-  async downloadJournalMetaCandidates(journalId: string): Promise<string[]> {
-    const journalFolderId = await this.getJournalFolderId(journalId);
+  async downloadJournalMetaCandidates(journalId: string, signal?: AbortSignal): Promise<string[]> {
+    const journalFolderId = await this.getJournalFolderId(journalId, signal);
     const files = await api.listFiles(
       this.token(),
       `name = 'meta.json' and '${escapeQuery(journalFolderId)}' in parents and trashed = false`,
+      'drive',
+      signal,
     );
     const newestFirst = [...files].sort((a, b) => b.modifiedTime.localeCompare(a.modifiedTime));
-    return Promise.all(newestFirst.map((file) => api.getFileContent(this.token(), file.id)));
+    const contents = await Promise.all(
+      newestFirst.map((file) =>
+        api.getFileContent(this.token(), file.id, signal).catch((error: unknown) => {
+          // A duplicate deleted between listing and reading is simply absent.
+          if (isDriveNotFound(error)) return null;
+          throw error;
+        }),
+      ),
+    );
+    return contents.filter((content): content is string => content !== null);
   }
 
-  async uploadPage(journalId: string, pageId: string, encryptedContent: string): Promise<void> {
-    const pagesFolderId = await this.getPagesFolderId(journalId);
-    await this.upsertFile(`${pageId}.json`, pagesFolderId, encryptedContent);
+  async uploadPage(
+    journalId: string,
+    pageId: string,
+    encryptedContent: string,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const pagesFolderId = await this.getPagesFolderId(journalId, signal);
+    await this.upsertFile(`${pageId}.json`, pagesFolderId, encryptedContent, undefined, signal);
   }
 
-  async downloadPage(journalId: string, pageId: string): Promise<string | null> {
-    const pagesFolderId = await this.getPagesFolderId(journalId);
-    const fileId = await this.findFile(`${pageId}.json`, pagesFolderId);
-    if (!fileId) return null;
-    return api.getFileContent(this.token(), fileId);
+  async downloadPage(
+    journalId: string,
+    pageId: string,
+    signal?: AbortSignal,
+  ): Promise<string | null> {
+    const pagesFolderId = await this.getPagesFolderId(journalId, signal);
+    return this.readFile(`${pageId}.json`, pagesFolderId, signal);
   }
 
-  async deletePage(journalId: string, pageId: string): Promise<void> {
-    const pagesFolderId = await this.getPagesFolderId(journalId);
-    const fileId = await this.findFile(`${pageId}.json`, pagesFolderId);
-    if (fileId) {
-      await api.deleteFile(this.token(), fileId);
-      this.fileIdCache.delete(`file:${pagesFolderId}/${pageId}.json`);
-    }
+  async deletePage(journalId: string, pageId: string, signal?: AbortSignal): Promise<void> {
+    const pagesFolderId = await this.getPagesFolderId(journalId, signal);
+    await this.deleteNamedFile(`${pageId}.json`, pagesFolderId, signal);
   }
 
   private syncIndexDelta(journalId: string, index: SyncIndex): SyncIndex {
@@ -474,7 +632,16 @@ export class GDriveRemoteStore implements RemoteStore {
     signal?: AbortSignal,
   ): Promise<boolean> {
     const name = 'index.json';
-    const fileId = await this.findFile(name, journalFolderId);
+    let fileId = await this.findFile(name, journalFolderId, signal);
+    if (fileId) {
+      try {
+        await api.getFileContentWithEtag(this.token(), fileId, signal);
+      } catch (error) {
+        if (!isDriveNotFound(error)) throw error;
+        this.fileIdCache.delete(this.fileCacheKey(name, journalFolderId));
+        fileId = await this.findFile(name, journalFolderId, signal);
+      }
+    }
     if (!fileId) {
       const created = await api.createFile(
         this.token(),
@@ -644,8 +811,8 @@ export class GDriveRemoteStore implements RemoteStore {
     journalId: string,
     signal?: AbortSignal,
   ): Promise<SyncIndexPublication> {
-    const initial = (await this.downloadSyncIndex(journalId)) ?? {};
-    const journalFolderId = await this.getJournalFolderId(journalId);
+    const initial = (await this.downloadSyncIndex(journalId, signal)) ?? {};
+    const journalFolderId = await this.getJournalFolderId(journalId, signal);
     let merged: SyncIndex = { ...initial };
     let finalized = false;
 
@@ -696,8 +863,8 @@ export class GDriveRemoteStore implements RemoteStore {
     };
   }
 
-  async uploadSyncIndex(journalId: string, index: SyncIndex): Promise<void> {
-    const journalFolderId = await this.getJournalFolderId(journalId);
+  async uploadSyncIndex(journalId: string, index: SyncIndex, signal?: AbortSignal): Promise<void> {
+    const journalFolderId = await this.getJournalFolderId(journalId, signal);
     const delta = this.syncIndexDelta(journalId, index);
 
     // A unique immutable delta is the authoritative publication record. Unlike
@@ -713,6 +880,7 @@ export class GDriveRemoteStore implements RemoteStore {
         },
         JSON.stringify(delta),
         'appDataFolder',
+        signal,
       );
       this.syncIndexSnapshots.set(
         journalId,
@@ -720,19 +888,27 @@ export class GDriveRemoteStore implements RemoteStore {
       );
     }
 
-    await this.updateCompatibilitySyncIndex(journalFolderId, index);
+    await this.updateCompatibilitySyncIndex(journalFolderId, index, signal);
   }
 
-  async downloadSyncIndex(journalId: string): Promise<SyncIndex | null> {
-    const journalFolderId = await this.getJournalFolderId(journalId);
+  async downloadSyncIndex(journalId: string, signal?: AbortSignal): Promise<SyncIndex | null> {
+    // A concurrent compactor may delete a listed delta before it is read. Its
+    // replacement snapshot is already published, so one re-list sees it.
+    try {
+      return await this.readSyncIndex(journalId, signal);
+    } catch (error) {
+      if (!isDriveNotFound(error)) throw error;
+      return this.readSyncIndex(journalId, signal);
+    }
+  }
+
+  private async readSyncIndex(journalId: string, signal?: AbortSignal): Promise<SyncIndex | null> {
+    const journalFolderId = await this.getJournalFolderId(journalId, signal);
     let merged: SyncIndex = {};
     let found = false;
-    const fileId = await this.findFile('index.json', journalFolderId);
-    if (fileId) {
-      merged = safeJsonParse<SyncIndex>(
-        await api.getFileContent(this.token(), fileId),
-        'sync-index',
-      );
+    const compatibility = await this.readFile('index.json', journalFolderId, signal);
+    if (compatibility !== null) {
+      merged = safeJsonParse<SyncIndex>(compatibility, 'sync-index');
       found = true;
     }
     // Root-level deltas came from pre-19.2.4 builds. New immutable metadata
@@ -741,12 +917,15 @@ export class GDriveRemoteStore implements RemoteStore {
       (await api.listFiles(
         this.token(),
         `name contains 'index-v' and '${escapeQuery(journalFolderId)}' in parents and trashed = false`,
+        'drive',
+        signal,
       )) ?? [];
     const hiddenSnapshots =
       (await api.listFiles(
         this.token(),
         `name contains '${escapeQuery(`${HIDDEN_INDEX_FILE_PREFIX}${journalId}-`)}'`,
         'appDataFolder',
+        signal,
       )) ?? [];
     const snapshots = [...legacySnapshots, ...hiddenSnapshots];
     const covered = new Set<string>();
@@ -758,7 +937,7 @@ export class GDriveRemoteStore implements RemoteStore {
         continue;
       }
       const compact = safeJsonParse<CompactSyncIndex>(
-        await api.getFileContent(this.token(), snapshot.id),
+        await api.getFileContent(this.token(), snapshot.id, signal),
         'sync-index-compact',
       );
       if (
@@ -784,7 +963,7 @@ export class GDriveRemoteStore implements RemoteStore {
       merged = mergeSyncIndexes(
         merged,
         safeJsonParse<SyncIndex>(
-          await api.getFileContent(this.token(), snapshot.id),
+          await api.getFileContent(this.token(), snapshot.id, signal),
           'sync-index-delta',
         ),
       );
@@ -794,10 +973,15 @@ export class GDriveRemoteStore implements RemoteStore {
     return found ? merged : null;
   }
 
-  async uploadAttachment(journalId: string, localPath: string, data: string): Promise<string> {
-    const attachmentsFolderId = await this.getAttachmentsFolderId(journalId);
+  async uploadAttachment(
+    journalId: string,
+    localPath: string,
+    data: string,
+    signal?: AbortSignal,
+  ): Promise<string> {
+    const attachmentsFolderId = await this.getAttachmentsFolderId(journalId, signal);
     const name = localPath.split('/').pop() ?? localPath;
-    await this.upsertFile(name, attachmentsFolderId, data, 'application/octet-stream');
+    await this.upsertFile(name, attachmentsFolderId, data, 'application/octet-stream', signal);
     return `gdrive://${journalId}/attachments/${name}`;
   }
 
@@ -825,7 +1009,7 @@ export class GDriveRemoteStore implements RemoteStore {
     }
     if (targetNames.size === 0) return;
 
-    const attachmentsFolderId = await this.getAttachmentsFolderId(journalId);
+    const attachmentsFolderId = await this.getAttachmentsFolderId(journalId, signal);
 
     // Drive returns only metadata here. Filter immediately so old generations
     // do not become extra cache entries or retain attachment payload data.
@@ -872,7 +1056,7 @@ export class GDriveRemoteStore implements RemoteStore {
       }
     }
 
-    const attachmentsFolderId = await this.getAttachmentsFolderId(journalId);
+    const attachmentsFolderId = await this.getAttachmentsFolderId(journalId, signal);
     if (targets.size > 0) {
       const files = await api.listFiles(
         this.token(),
@@ -925,7 +1109,7 @@ export class GDriveRemoteStore implements RemoteStore {
     chunkCount: number,
     signal?: AbortSignal,
   ): Promise<ReadonlySet<number>> {
-    const attachmentsFolderId = await this.getAttachmentsFolderId(journalId);
+    const attachmentsFolderId = await this.getAttachmentsFolderId(journalId, signal);
     const prefix = `chunk-v1-${attachmentId}-${generation}-`;
     const files = await api.listFiles(
       this.token(),
@@ -959,7 +1143,7 @@ export class GDriveRemoteStore implements RemoteStore {
     data: string,
     signal?: AbortSignal,
   ): Promise<void> {
-    const attachmentsFolderId = await this.getAttachmentsFolderId(journalId);
+    const attachmentsFolderId = await this.getAttachmentsFolderId(journalId, signal);
     const name = this.chunkName(attachmentId, generation, index);
     if (this.prewarmedChunkKeys.has(this.fileCacheKey(name, attachmentsFolderId))) {
       await this.upsertPrewarmedChunk(name, attachmentsFolderId, data, signal);
@@ -975,11 +1159,9 @@ export class GDriveRemoteStore implements RemoteStore {
     index: number,
     signal?: AbortSignal,
   ): Promise<string | null> {
-    const attachmentsFolderId = await this.getAttachmentsFolderId(journalId);
+    const attachmentsFolderId = await this.getAttachmentsFolderId(journalId, signal);
     const name = this.chunkName(attachmentId, generation, index);
-    const fileId = await this.findFile(name, attachmentsFolderId);
-    if (!fileId) return null;
-    return api.getFileContent(this.token(), fileId, signal);
+    return this.readFile(name, attachmentsFolderId, signal);
   }
 
   async deleteAttachmentChunk(
@@ -987,13 +1169,14 @@ export class GDriveRemoteStore implements RemoteStore {
     attachmentId: string,
     generation: string | undefined,
     index: number,
+    signal?: AbortSignal,
   ): Promise<void> {
-    const attachmentsFolderId = await this.getAttachmentsFolderId(journalId);
-    const name = this.chunkName(attachmentId, generation, index);
-    const fileId = await this.findFile(name, attachmentsFolderId);
-    if (!fileId) return;
-    await api.deleteFile(this.token(), fileId);
-    this.fileIdCache.delete(`file:${attachmentsFolderId}/${name}`);
+    const attachmentsFolderId = await this.getAttachmentsFolderId(journalId, signal);
+    await this.deleteNamedFile(
+      this.chunkName(attachmentId, generation, index),
+      attachmentsFolderId,
+      signal,
+    );
   }
 
   async deleteAttachmentGenerationsExcept(
@@ -1003,14 +1186,18 @@ export class GDriveRemoteStore implements RemoteStore {
   ): Promise<void> {
     const attachmentsFolderId = await this.getAttachmentsFolderId(journalId);
     const prefix = `chunk-v1-${attachmentId}-`;
-    const retainedPrefix = `${prefix}${generation}-`;
     const files = await api.listFiles(
       this.token(),
       `name contains '${escapeQuery(prefix)}' and '${escapeQuery(attachmentsFolderId)}' in parents and trashed = false`,
     );
+    // `contains` also matches siblings such as `a-b` for attachment `a`; only
+    // exact chunk names of this attachment are candidates for deletion.
     await Promise.all(
       files
-        .filter((file) => !file.name.startsWith(retainedPrefix))
+        .filter((file) => {
+          const fileGeneration = chunkGenerationFor(file.name, attachmentId);
+          return fileGeneration !== undefined && fileGeneration !== generation;
+        })
         .map(async (file) => {
           await api.deleteFile(this.token(), file.id);
           this.fileIdCache.delete(this.fileCacheKey(file.name, attachmentsFolderId));
@@ -1019,60 +1206,85 @@ export class GDriveRemoteStore implements RemoteStore {
     );
   }
 
-  async downloadAttachment(remotePath: string): Promise<string | null> {
+  async downloadAttachment(remotePath: string, signal?: AbortSignal): Promise<string | null> {
     // remotePath format: gdrive://<journalId>/attachments/<name>
-    const match = remotePath.match(/^gdrive:\/\/([^/]+)\/attachments\/(.+)$/);
+    const match = remotePath.match(/^gdrive:\/\/([^/]+)\/attachments\/([^/]+)$/);
     if (!match) return null;
     const [, journalId, name] = match;
-    const attachmentsFolderId = await this.getAttachmentsFolderId(journalId);
-    const fileId = await this.findFile(name, attachmentsFolderId);
-    if (!fileId) return null;
-    return api.getFileContent(this.token(), fileId);
+    const attachmentsFolderId = await this.getAttachmentsFolderId(journalId, signal);
+    return this.readFile(name, attachmentsFolderId, signal);
   }
 
-  async deleteAttachment(remotePath: string): Promise<void> {
-    const match = remotePath.match(/^gdrive:\/\/([^/]+)\/attachments\/(.+)$/);
+  async deleteAttachment(remotePath: string, signal?: AbortSignal): Promise<void> {
+    const match = remotePath.match(/^gdrive:\/\/([^/]+)\/attachments\/([^/]+)$/);
     if (!match) return;
     const [, journalId, name] = match;
-    const attachmentsFolderId = await this.getAttachmentsFolderId(journalId);
-    const fileId = await this.findFile(name, attachmentsFolderId);
-    if (fileId) {
-      await api.deleteFile(this.token(), fileId);
-      this.fileIdCache.delete(`file:${attachmentsFolderId}/${name}`);
-    }
+    const attachmentsFolderId = await this.getAttachmentsFolderId(journalId, signal);
+    await this.deleteNamedFile(name, attachmentsFolderId, signal);
   }
 
-  async deleteJournal(journalId: string): Promise<void> {
-    // Delete the journal folder (recursively deletes pages, attachments, meta)
-    const rootId = await this.getRootFolderId();
-    const cacheKey = `folder:${rootId}/${journalId}`;
-    const folderId = this.fileIdCache.get(cacheKey);
-    if (folderId) {
-      await api.deleteFile(this.token(), folderId);
-      // Clear all cached entries for this journal (exact folder match)
-      const folderId2 = folderId; // capture for closure
-      for (const [key, value] of this.fileIdCache.entries()) {
-        if (value === folderId2 || key.includes(`${folderId2}/`)) {
-          this.fileIdCache.delete(key);
-        }
-      }
-      this.fileIdCache.delete(cacheKey);
-    } else {
-      // Not cached — look it up
-      const files = await api.listFiles(
+  async deleteJournal(journalId: string, signal?: AbortSignal): Promise<void> {
+    // Delete every journal folder with this name (Drive permits duplicates);
+    // deleting a folder recursively deletes pages, attachments, and meta.
+    const rootId = await this.getRootFolderId(signal);
+    const folders =
+      (await api.listFiles(
         this.token(),
         `name = '${escapeQuery(journalId)}' and mimeType = 'application/vnd.google-apps.folder' and '${escapeQuery(rootId)}' in parents and trashed = false`,
-      );
-      if (files.length > 0) {
-        await api.deleteFile(this.token(), files[0].id);
+        'drive',
+        signal,
+      )) ?? [];
+    const cachedFolder = this.fileIdCache.get(`folder:${rootId}/${journalId}`);
+    const folderIds = new Set([...folders.map((folder) => folder.id), cachedFolder ?? []].flat());
+    for (const folderId of folderIds) await api.deleteFile(this.token(), folderId, signal);
+
+    // Hidden immutable index metadata lives outside the journal folder.
+    const hidden =
+      (await api.listFiles(
+        this.token(),
+        `name contains '${escapeQuery(`${HIDDEN_INDEX_FILE_PREFIX}${journalId}-`)}'`,
+        'appDataFolder',
+        signal,
+      )) ?? [];
+    for (const file of hidden) {
+      if (
+        isHiddenIndexName(journalId, file.name, SYNC_INDEX_SNAPSHOT_NAME) ||
+        isHiddenIndexName(journalId, file.name, SYNC_INDEX_COMPACT_NAME)
+      ) {
+        await api.deleteFile(this.token(), file.id, signal);
       }
     }
+    this.forgetCachedFolders(folderIds);
+    this.syncIndexSnapshots.delete(journalId);
 
     // Remove from registry
-    const registry = await this.readRegistry();
-    const updated = registry.filter((e) => e.id !== journalId);
-    if (updated.length !== registry.length) {
-      await this.writeRegistry(updated);
+    await this.updateRegistry((entries) => {
+      const updated = entries.filter((e) => e.id !== journalId);
+      return updated.length === entries.length ? null : updated;
+    }, signal);
+  }
+
+  /** Drop cached ids for deleted folders and everything cached beneath them. */
+  private forgetCachedFolders(rootIds: ReadonlySet<string>): void {
+    const deleted = new Set(rootIds);
+    for (let grew = true; grew; ) {
+      grew = false;
+      for (const [key, value] of this.fileIdCache) {
+        if (!key.startsWith('folder:') || deleted.has(value)) continue;
+        const parent = key.slice('folder:'.length, key.lastIndexOf('/'));
+        if (deleted.has(parent)) {
+          deleted.add(value);
+          grew = true;
+        }
+      }
+    }
+    for (const [key, value] of this.fileIdCache) {
+      const parent = key.slice(key.indexOf(':') + 1, key.lastIndexOf('/'));
+      if (deleted.has(value) || deleted.has(parent)) this.fileIdCache.delete(key);
+    }
+    for (const key of this.prewarmedChunkKeys) {
+      const parent = key.slice(key.indexOf(':') + 1, key.lastIndexOf('/'));
+      if (deleted.has(parent)) this.prewarmedChunkKeys.delete(key);
     }
   }
 }

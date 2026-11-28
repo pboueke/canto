@@ -104,18 +104,64 @@ function multipartBody(
   return parts.join('');
 }
 
+function cancelledError(): DOMException {
+  return new DOMException('Sync cancelled', 'AbortError');
+}
+
 function abortableDelay(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
-    const timeout = globalThis.setTimeout(resolve, ms);
-    signal?.addEventListener(
-      'abort',
-      () => {
-        globalThis.clearTimeout(timeout);
-        reject(new DOMException('Sync cancelled', 'AbortError'));
-      },
-      { once: true },
-    );
+    if (signal?.aborted) {
+      reject(cancelledError());
+      return;
+    }
+    const onAbort = () => {
+      globalThis.clearTimeout(timeout);
+      reject(cancelledError());
+    };
+    const timeout = globalThis.setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
   });
+}
+
+type RetryDelay = (ms: number, signal?: AbortSignal) => Promise<void>;
+let retryDelay: RetryDelay = abortableDelay;
+
+/** @internal Replace the retry wait in tests; `undefined` restores the real delay. */
+export function _setDriveRetryDelayForTests(delay: RetryDelay | undefined): void {
+  retryDelay = delay ?? abortableDelay;
+}
+
+/** Transient failures get at most this many replays after the first attempt. */
+const MAX_RETRIES = 3;
+const BASE_RETRY_DELAY_MS = 1000;
+const MAX_RETRY_DELAY_MS = 30_000;
+const RATE_LIMIT_REASONS = new Set(['rateLimitExceeded', 'userRateLimitExceeded']);
+
+/** Exponential backoff with jitter, or Drive's Retry-After (seconds or HTTP date). */
+function retryDelayMs(retry: number, retryAfter: string | null | undefined): number {
+  if (retryAfter) {
+    const seconds = Number(retryAfter);
+    const ms = Number.isFinite(seconds) ? seconds * 1000 : Date.parse(retryAfter) - Date.now();
+    if (Number.isFinite(ms) && ms > 0) return Math.min(ms, MAX_RETRY_DELAY_MS);
+  }
+  const backoff = BASE_RETRY_DELAY_MS * 2 ** retry;
+  return Math.min(backoff + Math.floor(Math.random() * (backoff / 2)), MAX_RETRY_DELAY_MS);
+}
+
+/** Drive reports quota throttling as 403 with a rate-limit reason in the body. */
+async function isRateLimited(response: Response): Promise<boolean> {
+  if (response.status !== 403) return false;
+  try {
+    const body = JSON.parse(await response.clone().text()) as {
+      error?: { errors?: { reason?: string }[] };
+    };
+    return (body.error?.errors ?? []).some((e) => RATE_LIMIT_REASONS.has(e.reason ?? ''));
+  } catch {
+    return false;
+  }
 }
 
 function assertGoogleDriveUrl(input: string): void {
@@ -131,11 +177,22 @@ function assertGoogleDriveUrl(input: string): void {
   }
 }
 
-/** Retry a fetch once on transient errors while retaining cancellation. */
+/**
+ * Fetch with bounded retries on transient errors while retaining cancellation.
+ * A 401 is replayed once with refreshed credentials, and every later replay
+ * keeps those credentials. A create (`POST`) may already have reached Drive
+ * after a network error or 5xx, so only requests Drive explicitly rejected
+ * (408/429/rate-limit 403) are replayed for it.
+ */
 async function fetchWithRetry(input: string, init?: RequestInit): Promise<Response> {
   assertGoogleDriveUrl(input);
   const signal = init?.signal ?? undefined;
-  const attempt = async (requestInit = init): Promise<Response> => {
+  if (signal?.aborted) throw cancelledError();
+  const idempotent = (init?.method ?? 'GET').toUpperCase() !== 'POST';
+  let requestInit = init;
+  let refreshed = false;
+
+  const attempt = async (): Promise<Response> => {
     const startedAt = performance.now();
     try {
       const response = await fetch(input, requestInit);
@@ -147,39 +204,45 @@ async function fetchWithRetry(input: string, init?: RequestInit): Promise<Respon
     }
   };
 
-  const retryUnauthorizedOnce = async (response: Response): Promise<Response> => {
-    if (response.status !== 401) return response;
-
-    const headers = new Headers(init?.headers);
-    const auth = headers.get('Authorization');
-    const token = auth?.match(/^Bearer (.+)$/)?.[1];
+  const refreshCredentials = async (): Promise<boolean> => {
+    const headers = new Headers(requestInit?.headers);
+    const token = headers.get('Authorization')?.match(/^Bearer (.+)$/)?.[1];
     const refresh = token ? tokenRefreshers.get(token) : undefined;
-    if (!token || !refresh) return response;
-
+    if (!token || !refresh) return false;
     const nextToken = await refreshAccessToken(token, refresh);
-    if (!nextToken || nextToken === token) {
-      throw new GDriveAuthenticationError();
-    }
+    if (!nextToken || nextToken === token) throw new GDriveAuthenticationError();
     headers.set('Authorization', `Bearer ${nextToken}`);
-    return attempt({ ...init, headers });
+    requestInit = { ...requestInit, headers };
+    return true;
   };
 
-  let response: Response;
-  try {
-    response = await attempt();
-  } catch (error) {
-    if (signal?.aborted) throw error;
-    await abortableDelay(1000, signal);
-    return attempt();
-  }
+  for (let retry = 0; ; retry++) {
+    let response: Response;
+    try {
+      response = await attempt();
+    } catch (error) {
+      if (signal?.aborted || !idempotent || retry >= MAX_RETRIES) throw error;
+      await retryDelay(retryDelayMs(retry, null), signal);
+      continue;
+    }
 
-  const authenticated = response.status === 401 ? await retryUnauthorizedOnce(response) : response;
-  if (authenticated.status >= 500 || authenticated.status === 408 || authenticated.status === 429) {
-    const retryAfter = Number(authenticated.headers?.get?.('Retry-After'));
-    await abortableDelay(Number.isFinite(retryAfter) ? retryAfter * 1000 : 1000, signal);
-    return attempt();
+    if (response.status === 401 && !refreshed) {
+      refreshed = true;
+      if (await refreshCredentials()) {
+        retry--;
+        continue;
+      }
+      return response;
+    }
+
+    const transient =
+      response.status === 408 ||
+      response.status === 429 ||
+      (await isRateLimited(response)) ||
+      (idempotent && response.status >= 500);
+    if (!transient || retry >= MAX_RETRIES) return response;
+    await retryDelay(retryDelayMs(retry, response.headers?.get?.('Retry-After')), signal);
   }
-  return authenticated;
 }
 
 async function handleResponse<T>(response: Response): Promise<T> {
@@ -222,10 +285,15 @@ export async function listFiles(
   return files;
 }
 
-export async function getFile(accessToken: string, fileId: string): Promise<DriveFile> {
+export async function getFile(
+  accessToken: string,
+  fileId: string,
+  signal?: AbortSignal,
+): Promise<DriveFile> {
   const params = new URLSearchParams({ fields: 'id,name,mimeType,modifiedTime' });
-  const res = await fetchWithRetry(`${DRIVE_API}/files/${fileId}?${params}`, {
+  const res = await fetchWithRetry(`${DRIVE_API}/files/${encodeURIComponent(fileId)}?${params}`, {
     headers: authHeaders(accessToken),
+    signal,
   });
   return handleResponse<DriveFile>(res);
 }
@@ -241,7 +309,7 @@ export async function getFileContentWithEtag(
   fileId: string,
   signal?: AbortSignal,
 ): Promise<FileContentWithEtag> {
-  const res = await fetchWithRetry(`${DRIVE_API}/files/${fileId}?alt=media`, {
+  const res = await fetchWithRetry(`${DRIVE_API}/files/${encodeURIComponent(fileId)}?alt=media`, {
     headers: authHeaders(accessToken),
     signal,
   });
@@ -302,23 +370,31 @@ export async function updateFile(
   const boundary = generateBoundary();
   const body = multipartBody(boundary, metadata, content);
 
-  const res = await fetchWithRetry(`${UPLOAD_API}/files/${fileId}?uploadType=multipart`, {
-    method: 'PATCH',
-    headers: {
-      ...authHeaders(accessToken),
-      'Content-Type': `multipart/related; boundary=${boundary}`,
-      ...(ifMatch ? { 'If-Match': ifMatch } : {}),
+  const res = await fetchWithRetry(
+    `${UPLOAD_API}/files/${encodeURIComponent(fileId)}?uploadType=multipart`,
+    {
+      method: 'PATCH',
+      headers: {
+        ...authHeaders(accessToken),
+        'Content-Type': `multipart/related; boundary=${boundary}`,
+        ...(ifMatch ? { 'If-Match': ifMatch } : {}),
+      },
+      body,
+      signal,
     },
-    body,
-    signal,
-  });
+  );
   return handleResponse<DriveFile>(res);
 }
 
-export async function deleteFile(accessToken: string, fileId: string): Promise<void> {
-  const res = await fetchWithRetry(`${DRIVE_API}/files/${fileId}`, {
+export async function deleteFile(
+  accessToken: string,
+  fileId: string,
+  signal?: AbortSignal,
+): Promise<void> {
+  const res = await fetchWithRetry(`${DRIVE_API}/files/${encodeURIComponent(fileId)}`, {
     method: 'DELETE',
     headers: authHeaders(accessToken),
+    signal,
   });
   if (!res.ok && res.status !== 404) {
     // Drive's raw error body can include implementation details or user data.

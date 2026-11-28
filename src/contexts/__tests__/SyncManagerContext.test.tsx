@@ -10,6 +10,7 @@ const mockScheduleSyncDebounced = jest.fn();
 const mockCancelSync = jest.fn();
 const mockGetState = jest.fn();
 const mockSubscribe = jest.fn<() => void, [() => void]>(() => jest.fn());
+const mockSetAccessTokenRefresher = jest.fn();
 
 jest.mock('@/lib/sync/manager', () => ({
   SyncManager: jest.fn().mockImplementation(() => ({
@@ -20,6 +21,7 @@ jest.mock('@/lib/sync/manager', () => ({
     cancelSync: mockCancelSync,
     getState: mockGetState,
     subscribe: mockSubscribe,
+    setAccessTokenRefresher: mockSetAccessTokenRefresher,
   })),
 }));
 
@@ -34,6 +36,7 @@ jest.mock('@/hooks/useStorage', () => ({
 let mockAuthValue = {
   accessToken: 'test-token',
   getAccessToken: jest.fn().mockResolvedValue('fresh-token'),
+  refreshAccessToken: jest.fn().mockResolvedValue('refreshed-token'),
   isSignedIn: true,
 };
 
@@ -59,6 +62,7 @@ describe('SyncManagerContext', () => {
     mockAuthValue = {
       accessToken: 'test-token',
       getAccessToken: jest.fn().mockResolvedValue('fresh-token'),
+      refreshAccessToken: jest.fn().mockResolvedValue('refreshed-token'),
       isSignedIn: true,
     };
   });
@@ -101,8 +105,10 @@ describe('SyncManagerContext', () => {
       'j1',
       'fresh-token',
       undefined,
-      expect.any(Function),
+      mockAuthValue.refreshAccessToken,
     );
+    // The manager owns one refresher for manual and debounced runs (H13).
+    expect(mockSetAccessTokenRefresher).toHaveBeenCalledWith(mockAuthValue.refreshAccessToken);
     expect(syncResult).toEqual({ kind: 'completed', result: {} });
   });
 
@@ -330,6 +336,7 @@ describe('useSyncState', () => {
     mockAuthValue = {
       accessToken: 'test-token',
       getAccessToken: jest.fn().mockResolvedValue('fresh-token'),
+      refreshAccessToken: jest.fn().mockResolvedValue('refreshed-token'),
       isSignedIn: true,
     };
   });
@@ -479,6 +486,43 @@ describe('useSyncState', () => {
     await act(async () => {});
 
     expect(result.current).toEqual({ status: 'idle', lastSynced: null });
+  });
+
+  it('publishes a new snapshot when only the error code or stack changes (M11)', async () => {
+    mockGetState.mockReturnValue({ status: 'error', lastSynced: 100, error: 'Sync failed' });
+    let subscribeCb: (() => void) | null = null;
+    mockSubscribe.mockImplementation((cb: () => void) => {
+      subscribeCb = cb;
+      return () => {};
+    });
+    const { result } = renderHook(() => useSyncState('j1'), { wrapper });
+    await act(async () => {});
+    const first = result.current;
+
+    mockGetState.mockReturnValue({
+      status: 'error',
+      lastSynced: 100,
+      error: 'Sync failed',
+      errorCode: 'download-failed',
+    });
+    await act(async () => {
+      subscribeCb?.();
+    });
+    expect(result.current).not.toBe(first);
+    expect(result.current.errorCode).toBe('download-failed');
+
+    const withCode = result.current;
+    mockGetState.mockReturnValue({
+      status: 'error',
+      lastSynced: 100,
+      error: 'Sync failed',
+      errorCode: 'download-failed',
+      errorStack: 'stack',
+    });
+    await act(async () => {
+      subscribeCb?.();
+    });
+    expect(result.current).not.toBe(withCode);
   });
 
   it('compares progress fields for referential equality', async () => {

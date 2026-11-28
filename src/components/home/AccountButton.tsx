@@ -36,6 +36,7 @@ export function AccountButton() {
     isSignedIn,
     isLoading,
     accessToken,
+    getAccessToken,
     signIn,
     signOut,
     retentionDays,
@@ -109,7 +110,10 @@ export function AccountButton() {
     setManageLoading(true);
     setShowManage(true);
     try {
-      await manager.connectWithToken(accessToken);
+      // The cached auth state may hold an expired token; always ask for a fresh one.
+      const token = await getAccessToken();
+      if (!token) throw new Error(t.sync.signInToGoogle);
+      await manager.connectWithToken(token);
       const store = manager.getRemoteStore();
       const journals = await store.listRemoteJournals();
       setRemoteJournals(journals);
@@ -124,7 +128,9 @@ export function AccountButton() {
     if (!manager || !accessToken || !deleteTarget) return;
     setDeleting(true);
     try {
-      await manager.connectWithToken(accessToken);
+      const token = await getAccessToken();
+      if (!token) throw new Error(t.sync.signInToGoogle);
+      await manager.connectWithToken(token);
       const store = manager.getRemoteStore();
       await store.deleteJournal(deleteTarget.id);
       // Disable sync on the local copy if it exists. Password-protected journals

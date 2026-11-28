@@ -8,15 +8,19 @@ import {
   deleteFile,
   registerAccessTokenRefresher,
   unregisterAccessTokenRefresher,
+  _setDriveRetryDelayForTests,
 } from '../sync/gdrive/api';
 
 const TOKEN = 'test-access-token';
 
 beforeEach(() => {
   (global.fetch as jest.Mock) = jest.fn();
+  // Retry waits are covered by the delay-specific tests below.
+  _setDriveRetryDelayForTests(async () => {});
 });
 
 afterEach(() => {
+  _setDriveRetryDelayForTests(undefined);
   unregisterAccessTokenRefresher(TOKEN);
   jest.restoreAllMocks();
 });
@@ -37,9 +41,11 @@ function mockFetchError(status: number, body = '') {
     text: () => Promise.resolve(body),
   };
   (global.fetch as jest.Mock).mockResolvedValueOnce(response);
-  // 5xx triggers a retry, so provide a second identical response
+  // An idempotent 5xx is retried up to three times before it surfaces.
   if (status >= 500) {
-    (global.fetch as jest.Mock).mockResolvedValueOnce({ ...response });
+    for (let retry = 0; retry < 3; retry++) {
+      (global.fetch as jest.Mock).mockResolvedValueOnce({ ...response });
+    }
   }
 }
 
@@ -403,6 +409,10 @@ describe('Google Drive API helper', () => {
   });
 
   describe('fetchWithRetry network error retry', () => {
+    beforeEach(() => {
+      _setDriveRetryDelayForTests(undefined);
+    });
+
     it('retries a transient Drive response and honours cancellation while waiting', async () => {
       const originalSetTimeout = globalThis.setTimeout;
       globalThis.setTimeout = ((fn: () => void) => originalSetTimeout(fn, 0)) as typeof setTimeout;
@@ -534,13 +544,27 @@ describe('Google Drive API helper', () => {
     expect(text).toContain('folder-1');
   });
 
-  it('propagates a network error immediately when the request was already cancelled', async () => {
+  it('rejects an already-cancelled request without reaching the network', async () => {
     const controller = new AbortController();
     controller.abort();
     (global.fetch as jest.Mock).mockRejectedValueOnce(new Error('Network error'));
 
     await expect(listFiles(TOKEN, "name = 'test'", 'drive', controller.signal)).rejects.toThrow(
+      'Sync cancelled',
+    );
+    expect(global.fetch).not.toHaveBeenCalled();
+  });
+
+  it('propagates a network error without retrying once the request is cancelled mid-flight', async () => {
+    const controller = new AbortController();
+    (global.fetch as jest.Mock).mockImplementationOnce(async () => {
+      controller.abort();
+      throw new Error('Network error');
+    });
+
+    await expect(listFiles(TOKEN, "name = 'test'", 'drive', controller.signal)).rejects.toThrow(
       'Network error',
     );
+    expect(global.fetch).toHaveBeenCalledTimes(1);
   });
 });

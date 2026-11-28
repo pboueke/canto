@@ -11,7 +11,7 @@
  *   - Non-secure journals (salt-only key) are still encrypted
  */
 import type { Page } from 'canto-data';
-import { SyncEngine } from '../sync/engine';
+import { SyncEngine, SyncPasswordChangedElsewhereError } from '../sync/engine';
 import { GDriveRemoteStore } from '../sync/gdrive/store';
 import * as api from '../sync/gdrive/api';
 import { InMemoryDrive } from './helpers/in-memory-drive';
@@ -155,7 +155,7 @@ describe('GDrive sync encryption', () => {
         text: 'Round-trip content 🎉',
         modified: 1000,
       }),
-      SYNC_KEY,
+      undefined, // non-secure: device-only local layer (M11)
       true,
     );
   });
@@ -176,13 +176,14 @@ describe('GDrive sync encryption', () => {
     const consoleSpy = jest.spyOn(console, 'warn').mockImplementation();
 
     const engineWrong = new SyncEngine(localWrong, store2);
-    const result = await engineWrong.sync('j1', WRONG_KEY);
-
-    // Page download should fail gracefully (wrong key can't decrypt)
-    expect(result.downloaded).toHaveLength(0);
+    // Page download fails (wrong key can't decrypt) and is surfaced (H14)
+    await expect(engineWrong.sync('j1', WRONG_KEY)).rejects.toMatchObject({
+      name: 'SyncIncompleteError',
+    });
+    expect(localWrong.savePage).not.toHaveBeenCalled();
     expect(consoleSpy).toHaveBeenCalledWith(
       expect.stringContaining('Failed to download page p1'),
-      expect.any(Error),
+      expect.any(String),
     );
     consoleSpy.mockRestore();
   });
@@ -295,7 +296,8 @@ describe('GDrive sync encryption', () => {
 
     // Second sync with new key — pages should be force re-uploaded
     const engine2 = new SyncEngine(localAfterChange, store);
-    const result = await engine2.sync('j1', NEW_KEY);
+    // SyncManager passes the remote salt recorded by this device's last sync.
+    const result = await engine2.sync('j1', NEW_KEY, undefined, 'b2xkc2FsdA==');
 
     // Both pages should be re-uploaded even though timestamps haven't changed
     expect(result.uploaded).toContain('p1');
@@ -349,7 +351,9 @@ describe('GDrive sync encryption', () => {
       });
 
     const engine2 = new SyncEngine(localAfterChange, store);
-    await expect(engine2.sync('j1', NEW_KEY)).rejects.toThrow('simulated network failure');
+    await expect(engine2.sync('j1', NEW_KEY, undefined, 'b2xkc2FsdA==')).rejects.toThrow(
+      'simulated network failure',
+    );
 
     // After interruption: registry MUST still have old salt (updated last)
     let registryFiles = drive.dump().filter((f) => f.name === 'canto-journals.json');
@@ -361,7 +365,7 @@ describe('GDrive sync encryption', () => {
 
     // Retry sync — should detect key change again and complete
     const engine3 = new SyncEngine(localAfterChange, store);
-    const result = await engine3.sync('j1', NEW_KEY);
+    const result = await engine3.sync('j1', NEW_KEY, undefined, 'b2xkc2FsdA==');
     expect(result.uploaded).toContain('p1');
     expect(result.uploaded).toContain('p2');
 
@@ -396,14 +400,15 @@ describe('GDrive sync encryption', () => {
 
     // Re-sync with new key
     const engine2 = new SyncEngine(localAfterChange, store);
-    await engine2.sync('j1', NEW_KEY);
+    await engine2.sync('j1', NEW_KEY, undefined, 'b2xkc2FsdA==');
 
     // Import on a new device with the new key — should succeed
     const store3 = new GDriveRemoteStore();
     await store3.connect({ accessToken: 'test-token' });
-    const localImport = createMockLocalStore(makeJournal([]));
+    // Cloud import creates the local journal from the remote metadata (new salt).
+    const localImport = createMockLocalStore(makeJournal([], true, 'bmV3c2FsdA=='));
     const engine3 = new SyncEngine(localImport, store3);
-    const importResult = await engine3.sync('j1', NEW_KEY);
+    const importResult = await engine3.sync('j1', NEW_KEY, undefined, 'bmV3c2FsdA==');
 
     expect(importResult.downloaded).toContain('p1');
     expect(localImport.savePage).toHaveBeenCalledWith(
@@ -443,7 +448,7 @@ describe('GDrive sync encryption', () => {
 
     // --- Step 3: Re-sync with new key ---
     const engine2 = new SyncEngine(localAfterChange, store);
-    await engine2.sync('j1', NEW_KEY);
+    await engine2.sync('j1', NEW_KEY, undefined, 'b2xkc2FsdA==');
 
     // --- Step 4: Simulate executeCloudImport on a different device ---
     // This mirrors NewJournalModal.executeCloudImport exactly
@@ -521,7 +526,7 @@ describe('GDrive sync encryption', () => {
     const localUnsecured = createMockLocalStore(unsecuredJournal);
 
     const engine2 = new SyncEngine(localUnsecured, store);
-    const result = await engine2.sync('j1', EMPTY_KEY);
+    const result = await engine2.sync('j1', EMPTY_KEY, undefined, 'b2xkc2FsdA==');
 
     // Page should be re-uploaded with new key
     expect(result.uploaded).toContain('p1');
@@ -694,10 +699,9 @@ describe('GDrive sync encryption', () => {
       );
     });
 
-    it('first sync (no previousRemoteSalt) with salt mismatch — pushes (preserves current behavior)', async () => {
-      // No previousRemoteSalt provided → engine cannot disambiguate, defaults to push.
-      // This preserves backwards compatibility for the case where SyncManager hasn't
-      // recorded a previous salt yet.
+    it('first sync (no previousRemoteSalt) with salt mismatch — fails closed (H12)', async () => {
+      // No previousRemoteSalt provided → engine cannot prove this device changed the
+      // key. Re-encrypting the remote copy could destroy another device's journal.
       const p1 = makePage('p1', 1000, false, [], 'Local');
       const journal = makeJournal([p1], true, 'UzE=');
       const local = createMockLocalStore(journal);
@@ -720,9 +724,11 @@ describe('GDrive sync encryption', () => {
       );
 
       const engine = new SyncEngine(local, store);
-      // No previousRemoteSalt → push
-      const result = await engine.sync('j1', KEY_S1);
-      expect(result.uploaded).toContain('p1');
+      // No previousRemoteSalt → abort without touching the remote copy
+      await expect(engine.sync('j1', KEY_S1)).rejects.toBeInstanceOf(
+        SyncPasswordChangedElsewhereError,
+      );
+      expect(drive.dump().some((f) => f.name === 'p1.json')).toBe(false);
     });
 
     it('bidirectional change (both changed since last sync) — aborts', async () => {
