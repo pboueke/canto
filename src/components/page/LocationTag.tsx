@@ -3,6 +3,8 @@ import { notify } from '@/lib/dialogs';
 import { Feather } from '@expo/vector-icons';
 import * as Clipboard from 'expo-clipboard';
 import { useTheme } from '@/hooks/useTheme';
+import { getContrastText } from '@/styles/themes';
+import { mapsUrl } from '@/lib/maps';
 import { useI18n } from '@/hooks/useI18n';
 import type { GeoLocation } from 'canto-data';
 
@@ -19,11 +21,9 @@ export function LocationTag({ location, editable, onRemove }: LocationTagProps) 
   const coordText = `${location.latitude.toFixed(4)}, ${location.longitude.toFixed(4)}`;
 
   const handlePress = () => {
-    const url =
-      Platform.OS === 'web'
-        ? `https://www.google.com/maps?q=${location.latitude},${location.longitude}`
-        : `geo:${location.latitude},${location.longitude}`;
-    Linking.openURL(url);
+    Linking.openURL(mapsUrl(location, Platform.OS)).catch(() => {
+      notify(t.common.error, t.page.locationError);
+    });
   };
 
   const handleLongPress = async () => {
@@ -36,6 +36,8 @@ export function LocationTag({ location, editable, onRemove }: LocationTagProps) 
       <Pressable
         onPress={handlePress}
         onLongPress={handleLongPress}
+        accessibilityRole="button"
+        accessibilityLabel={t.a11y.openLocation}
         style={[
           styles.tag,
           {
@@ -58,9 +60,11 @@ export function LocationTag({ location, editable, onRemove }: LocationTagProps) 
         {editable && (
           <Pressable
             onPress={onRemove}
+            accessibilityRole="button"
+            accessibilityLabel={t.a11y.removeLocation}
             style={[styles.removeButton, { backgroundColor: theme.colors.deleteAction }]}
           >
-            <Feather name="x" size={10} color="#fff" />
+            <Feather name="x" size={10} color={getContrastText(theme.colors.deleteAction)} />
           </Pressable>
         )}
       </Pressable>

@@ -45,7 +45,9 @@ import {
   storeBiometricKey,
 } from '@/lib/biometric';
 import type { ReencryptionResult } from '@/lib/storage/types';
-import { type ThemeName, themes } from '@/styles/themes';
+import { type ThemeName, themes, getContrastText, THEME_DISPLAY_NAMES } from '@/styles/themes';
+import { localeFor } from '@/i18n/locale';
+import { notify } from '@/lib/dialogs';
 import type { JournalContent, JournalSettings as JournalSettingsType } from 'canto-data';
 import { webModalContent } from '@/styles/web';
 import { PrivacyShield } from '@/components/common/PrivacyShield';
@@ -69,7 +71,7 @@ export function JournalSettings({
   onJournalChanged,
 }: JournalSettingsProps) {
   const { theme } = useTheme();
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const insets = useSafeAreaInsets();
   const { deleteJournal } = useDeleteJournal();
   const { saveJournalMetadata } = useSaveJournal();
@@ -95,7 +97,7 @@ export function JournalSettings({
     isBiometricAvailable().then(setBiometricSupported);
   }, []);
 
-  const createdDate = new Date(journal.date).toLocaleDateString();
+  const createdDate = new Date(journal.date).toLocaleDateString(localeFor(lang));
 
   const sortLabel = (sort: SortOrder) => {
     switch (sort) {
@@ -108,15 +110,26 @@ export function JournalSettings({
     }
   };
 
+  const reportError = useCallback(
+    (err: unknown) => notify(t.common.error, err instanceof Error ? err.message : String(err)),
+    [t],
+  );
+
   const updateSetting = useCallback(
     async <K extends keyof JournalSettingsType>(key: K, value: JournalSettingsType[K]) => {
+      const previous = settings;
       const updated = { ...settings, [key]: value };
       setSettings(updated);
-      const updatedJournal = { ...journal, settings: updated };
-      await saveJournalMetadata(updatedJournal, derivedKey ?? undefined);
-      onJournalChanged();
+      try {
+        await saveJournalMetadata({ ...journal, settings: updated }, derivedKey ?? undefined);
+        onJournalChanged();
+      } catch (err) {
+        // The toggle must reflect what is actually stored.
+        setSettings(previous);
+        reportError(err);
+      }
     },
-    [settings, journal, derivedKey, saveJournalMetadata, onJournalChanged],
+    [settings, journal, derivedKey, saveJournalMetadata, onJournalChanged, reportError],
   );
 
   const toggleSort = useCallback(() => {
@@ -128,11 +141,14 @@ export function JournalSettings({
   const handleIconChange = useCallback(
     async (icon: string) => {
       setShowIconPicker(false);
-      const updated = { ...journal, icon };
-      await saveJournalMetadata(updated, derivedKey ?? undefined);
-      onJournalChanged();
+      try {
+        await saveJournalMetadata({ ...journal, icon }, derivedKey ?? undefined);
+        onJournalChanged();
+      } catch (err) {
+        reportError(err);
+      }
     },
-    [journal, derivedKey, saveJournalMetadata, onJournalChanged],
+    [journal, derivedKey, saveJournalMetadata, onJournalChanged, reportError],
   );
 
   const handleNameChange = useCallback(async () => {
@@ -142,12 +158,17 @@ export function JournalSettings({
       return;
     }
     setSaving(true);
-    const updated = { ...journal, title: trimmed };
-    await saveJournalMetadata(updated, derivedKey ?? undefined);
-    onJournalChanged();
-    setSaving(false);
-    setShowNameInput(false);
-  }, [newName, journal, derivedKey, saveJournalMetadata, onJournalChanged]);
+    try {
+      await saveJournalMetadata({ ...journal, title: trimmed }, derivedKey ?? undefined);
+      onJournalChanged();
+      setShowNameInput(false);
+    } catch (err) {
+      // Keep the dialog open with the typed name so the user can retry.
+      reportError(err);
+    } finally {
+      setSaving(false);
+    }
+  }, [newName, journal, derivedKey, saveJournalMetadata, onJournalChanged, reportError]);
 
   const handleDelete = useCallback(
     async (password?: string) => {
@@ -309,15 +330,31 @@ export function JournalSettings({
         // the empty-password sync key without firing onJournalLocked so
         // JournalScreen keeps ChangePasswordModal mounted to show results and
         // skippedAttachments.
+        // The data is now under the new key: commit it before any optional
+        // step, so a biometric failure can never leave the old key cached.
         if (newPwd && newKey) {
-          if (journal.biometric) {
-            await storeBiometricKey(journal.id, newKey);
-          }
           setKey(journal.id, newKey);
           newKeyCommitted = true;
+          if (journal.biometric) {
+            try {
+              await storeBiometricKey(journal.id, newKey);
+            } catch (err) {
+              console.warn(
+                '[Canto] Biometric unlock key could not be updated:',
+                err instanceof Error ? err.name : err,
+              );
+            }
+          }
         } else {
-          await clearBiometricKey(journal.id);
           await deriveAndCache(journal.id, '', newSalt, undefined);
+          try {
+            await clearBiometricKey(journal.id);
+          } catch (err) {
+            console.warn(
+              '[Canto] Biometric unlock key could not be cleared:',
+              err instanceof Error ? err.name : err,
+            );
+          }
         }
 
         setPasswordProgress(null);
@@ -363,7 +400,12 @@ export function JournalSettings({
           { borderBottomColor: theme.colors.border, paddingTop: insets.top + 12 },
         ]}
       >
-        <Pressable onPress={onClose} style={styles.backBtn}>
+        <Pressable
+          onPress={onClose}
+          style={styles.backBtn}
+          accessibilityRole="button"
+          accessibilityLabel={t.common.back}
+        >
           <Feather name="arrow-left" size={22} color={theme.colors.text} />
         </Pressable>
         <Text
@@ -485,7 +527,7 @@ export function JournalSettings({
               ]}
             >
               {settings.themeOverride && settings.themeOverride in themes
-                ? settings.themeOverride.charAt(0).toUpperCase() + settings.themeOverride.slice(1)
+                ? THEME_DISPLAY_NAMES[settings.themeOverride as ThemeName]
                 : t.journalSettings.useGlobalTheme}
             </Text>
           </Pressable>
@@ -683,7 +725,12 @@ export function JournalSettings({
       </ScrollView>
 
       {/* Icon picker modal */}
-      <Modal visible={showIconPicker} animationType="slide" transparent>
+      <Modal
+        visible={showIconPicker}
+        animationType="slide"
+        transparent
+        onRequestClose={() => setShowIconPicker(false)}
+      >
         <View style={styles.modalOverlay}>
           <View style={[styles.modalContent, { backgroundColor: theme.colors.background }]}>
             <View style={styles.modalHeader}>
@@ -695,7 +742,11 @@ export function JournalSettings({
               >
                 {t.journalSettings.changeIcon}
               </Text>
-              <Pressable onPress={() => setShowIconPicker(false)}>
+              <Pressable
+                onPress={() => setShowIconPicker(false)}
+                accessibilityRole="button"
+                accessibilityLabel={t.common.close}
+              >
                 <Feather name="x" size={22} color={theme.colors.text} />
               </Pressable>
             </View>
@@ -708,7 +759,12 @@ export function JournalSettings({
       </Modal>
 
       {/* Name change modal */}
-      <Modal visible={showNameInput} animationType="fade" transparent>
+      <Modal
+        visible={showNameInput}
+        animationType="fade"
+        transparent
+        onRequestClose={() => setShowNameInput(false)}
+      >
         <View style={styles.modalOverlay}>
           <View
             style={[
@@ -761,10 +817,19 @@ export function JournalSettings({
                 disabled={saving}
               >
                 {saving ? (
-                  <ActivityIndicator size="small" color="#fff" />
+                  <ActivityIndicator
+                    size="small"
+                    color={getContrastText(theme.colors.buttonSubmit)}
+                  />
                 ) : (
                   <Text
-                    style={[styles.nameBtnText, { color: '#fff', fontFamily: theme.fonts.bold }]}
+                    style={[
+                      styles.nameBtnText,
+                      {
+                        color: getContrastText(theme.colors.buttonSubmit),
+                        fontFamily: theme.fonts.bold,
+                      },
+                    ]}
                   >
                     {t.common.save}
                   </Text>

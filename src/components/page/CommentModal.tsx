@@ -30,7 +30,7 @@ export function CommentModal({ visible, comment, onSave, onDelete, onClose }: Co
   const isEditing = !!comment;
 
   return (
-    <Modal visible={visible} transparent animationType="fade">
+    <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
       <Pressable style={styles.backdrop} onPress={onClose}>
         <View />
       </Pressable>

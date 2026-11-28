@@ -3,6 +3,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { router } from 'expo-router';
 import { useTheme } from '@/hooks/useTheme';
+import { getContrastText } from '@/styles/themes';
 import { useI18n } from '@/hooks/useI18n';
 import { useJournalKeys } from '@/contexts/JournalKeyContext';
 import { Logo } from '@/components/common/Logo';
@@ -87,7 +88,12 @@ export function PrivacyShield({ variant = 'overlay' }: PrivacyShieldProps) {
           ]}
           accessibilityRole="button"
         >
-          <Text style={[styles.buttonText, { fontFamily: theme.fonts.bold }]}>
+          <Text
+            style={[
+              styles.buttonText,
+              { color: getContrastText(theme.colors.primary), fontFamily: theme.fonts.bold },
+            ]}
+          >
             {t.common.confirm}
           </Text>
         </Pressable>
@@ -139,7 +145,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   buttonText: {
-    color: '#FFFFFF',
     fontSize: 16,
   },
 });

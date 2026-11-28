@@ -2,6 +2,7 @@ import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useMemo } from 'react';
 import { useTheme } from '@/hooks/useTheme';
 import { useI18n } from '@/hooks/useI18n';
+import { localeFor } from '@/i18n/locale';
 import { getContrastText } from '@/styles/themes';
 
 interface MonthPreviewProps {
@@ -11,29 +12,6 @@ interface MonthPreviewProps {
   onPress: (payload: { year: number; month: number }) => void;
 }
 
-const LOCALE_MAP: Record<string, string> = {
-  en: 'en-US',
-  pt: 'pt-BR',
-  es: 'es-ES',
-  de: 'de-DE',
-  fr: 'fr-FR',
-  ru: 'ru-RU',
-  zh: 'zh-CN',
-  it: 'it-IT',
-  ja: 'ja-JP',
-  ko: 'ko-KR',
-  ar: 'ar-SA',
-  hi: 'hi-IN',
-  tr: 'tr-TR',
-  nl: 'nl-NL',
-  pl: 'pl-PL',
-  sv: 'sv-SE',
-  vi: 'vi-VN',
-  th: 'th-TH',
-  id: 'id-ID',
-  uk: 'uk-UA',
-};
-
 export function MonthPreview({ year, month, daysWithPages, onPress }: MonthPreviewProps) {
   const { theme } = useTheme();
   const { lang } = useI18n();
@@ -41,7 +19,7 @@ export function MonthPreview({ year, month, daysWithPages, onPress }: MonthPrevi
   const monthLabel = useMemo(() => {
     try {
       const d = new Date(Date.UTC(year, month, 1));
-      return d.toLocaleDateString(LOCALE_MAP[lang] ?? 'en-US', {
+      return d.toLocaleDateString(localeFor(lang), {
         month: 'long',
         year: 'numeric',
         timeZone: 'UTC',

@@ -5,6 +5,7 @@ import { useLocalSearchParams, router, useFocusEffect } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ThemeContext, useTheme } from '@/hooks/useTheme';
 import { useI18n } from '@/hooks/useI18n';
+import { localeFor } from '@/i18n/locale';
 import { useJournalOverview, useCreatePage, listDrafts } from '@/hooks/useStorage';
 import { useJournalKeys } from '@/contexts/JournalKeyContext';
 import { useKeyLease } from '@/hooks/useKeyLease';
@@ -37,9 +38,9 @@ export default function JournalScreen() {
   }>();
   const { id } = params;
   const { theme: globalTheme, setThemeName } = useTheme();
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const { fontFamily, fontSize } = useFontPrefs();
-  const { getKey, deriveAndCache, onJournalLocked } = useJournalKeys();
+  const { getKey, deriveAndCache, onAutoLock, onJournalLocked } = useJournalKeys();
   const insets = useSafeAreaInsets();
 
   // URL params are read once on mount to seed the filter.
@@ -86,6 +87,11 @@ export default function JournalScreen() {
     if (!id) return;
     return onJournalLocked(id, () => setRevoked(true));
   }, [id, onJournalLocked]);
+
+  // An auto-lock hides decrypted content immediately, before keys are zeroed
+  // (the lease is revoked only once the lock completes).
+  const [locking, setLocking] = useState(false);
+  useEffect(() => onAutoLock(() => setLocking(true)), [onAutoLock]);
 
   useFocusEffect(
     useCallback(() => {
@@ -266,7 +272,7 @@ export default function JournalScreen() {
     [theme, setThemeName, isDark],
   );
 
-  if ((revoked && locked) || biometricPending) {
+  if (locking || (revoked && locked) || biometricPending) {
     return (
       <ThemeContext.Provider value={themeContextValue}>
         <LockedPlaceholder />
@@ -411,7 +417,7 @@ export default function JournalScreen() {
                 { color: theme.colors.textSecondary, fontFamily: theme.fonts.regular },
               ]}
             >
-              {new Date(page.date).toLocaleDateString()}
+              {new Date(page.date).toLocaleDateString(localeFor(lang))}
             </Text>
           </Pressable>
         ))}
@@ -455,6 +461,7 @@ export default function JournalScreen() {
 
         <FloatingActionButton
           icon="+"
+          accessibilityLabel={t.journal.newPage}
           onPress={async () => {
             // A revoked lease (auto-lock) must reject the new-page mutation
             // instead of writing with a revoked key; the journal returns to

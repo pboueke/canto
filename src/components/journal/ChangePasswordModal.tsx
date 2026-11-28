@@ -112,7 +112,15 @@ export function ChangePasswordModal({
       : null;
 
   return (
-    <Modal visible={visible} animationType="fade" transparent>
+    <Modal
+      visible={visible}
+      animationType="fade"
+      transparent
+      onRequestClose={() => {
+        // A running re-encryption cannot be abandoned midway.
+        if (!busy) handleCancel();
+      }}
+    >
       <View style={styles.overlay}>
         <View
           style={[

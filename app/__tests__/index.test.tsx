@@ -10,6 +10,7 @@ const mockDeriveAndCache = jest.fn(async () => new Uint8Array(32).fill(1));
 const mockClearKey = jest.fn();
 const mockMarkReadOnly = jest.fn();
 const mockPush = jest.fn();
+const mockOverlay = { covered: false, locked: false, locking: false };
 const mockCopyDiagnostics = jest.fn(async (..._args: unknown[]) => ({
   copied: true,
   report: '{"format":"report"}',
@@ -55,6 +56,9 @@ jest.mock('@/contexts/JournalKeyContext', () => ({
     clearKey: mockClearKey,
     clearAll: jest.fn(),
     markReadOnly: mockMarkReadOnly,
+    getOverlayState: () => mockOverlay,
+    subscribePrivacyCover: () => () => {},
+    dismissLockScreen: jest.fn(),
   }),
 }));
 jest.mock('@/lib/diagnostics', () => ({
@@ -171,11 +175,9 @@ describe('HomeScreen integrity recovery states', () => {
   });
 
   it('an ordinary error does not masquerade as a recovery state', async () => {
-    // Pins the current contract: only the two typed integrity codes render the
-    // recovery card. A generic (e.g. transient) failure still falls through to
-    // the empty-library branch. Residual risk: an untyped transaction-recovery
-    // throw would also land here, so callers should keep wrapping recovery
-    // failures in StorageIntegrityError.
+    // Only the two typed integrity codes render the recovery card. A generic
+    // (e.g. transient) failure shows the retryable load error — never the
+    // empty-library state, which would invite creating a duplicate journal.
     mockUseJournals.mockReturnValue({
       journals: [],
       loading: false,
@@ -185,7 +187,8 @@ describe('HomeScreen integrity recovery states', () => {
 
     const { getByText, queryByText } = renderHome();
 
-    await waitFor(() => expect(getByText(t.home.noJournals)).toBeTruthy());
+    await waitFor(() => expect(getByText(t.home.loadError)).toBeTruthy());
+    expect(queryByText(t.home.noJournals)).toBeNull();
     expect(queryByText(t.recovery.title)).toBeNull();
   });
 });
@@ -297,5 +300,48 @@ describe('HomeScreen diagnostics', () => {
     });
     expect(mockCopyDiagnostics).toHaveBeenCalledWith('INDEX_UNREADABLE', undefined, undefined);
     expect(getByText(t.journalIntegrity.diagnosticsCopied)).toBeTruthy();
+  });
+
+  it('shows a load error with retry instead of an empty library (Low)', async () => {
+    mockUseJournals.mockReturnValue({
+      journals: [],
+      loading: false,
+      error: new Error('disk unavailable'),
+      refresh: mockRefresh,
+    });
+    const screen = renderHome();
+    expect(screen.getByText(t.home.loadError)).toBeTruthy();
+    expect(screen.queryByText(t.home.noJournals)).toBeNull();
+    fireEvent.press(screen.getByText(t.dataIntegrity.retry));
+    expect(mockRefresh).toHaveBeenCalled();
+  });
+
+  it('opens a non-password journal only once on a double tap (Low)', async () => {
+    mockDeriveAndCache.mockClear();
+    mockPush.mockClear();
+    let finishDerive!: () => void;
+    mockDeriveAndCache.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishDerive = () => resolve(new Uint8Array(32).fill(1));
+        }) as ReturnType<typeof mockDeriveAndCache>,
+    );
+    mockUseJournals.mockReturnValue({
+      journals: [
+        { id: 'plain', title: 'Plain', icon: 'book', date: '', secure: false, salt: 'c2FsdA==' },
+      ],
+      loading: false,
+      error: null,
+      refresh: mockRefresh,
+    });
+    const screen = renderHome();
+    await act(async () => {
+      fireEvent.press(screen.getByTestId('journal-plain'));
+      fireEvent.press(screen.getByTestId('journal-plain'));
+      await new Promise((resolve) => setTimeout(resolve, 150));
+    });
+    await act(async () => finishDerive());
+    await waitFor(() => expect(mockPush).toHaveBeenCalledTimes(1));
+    expect(mockDeriveAndCache).toHaveBeenCalledTimes(1);
   });
 });

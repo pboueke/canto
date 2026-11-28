@@ -1,3 +1,4 @@
+import { OBJECT_URL_REVOKE_DELAY_MS } from '../web-download';
 /**
  * Tests for web backup export/import implementations.
  * These test the JSZip + fetch/blob logic in export.web.ts and import.web.ts.
@@ -152,12 +153,19 @@ describe('exportJournal (web)', () => {
     const journal = makeJournal('j1', [makePage('p1')]);
     await mockTestStore.saveJournal(journal);
 
+    const timeout = jest.spyOn(globalThis, 'setTimeout');
     await exportJournal(journal, false);
 
     expect(mockCreateObjectURL).toHaveBeenCalledTimes(1);
     expect(mockCreateElement).toHaveBeenCalledWith('a');
     expect(mockClick).toHaveBeenCalledTimes(1);
+    // The object URL is revoked once the browser has started the download.
+    expect(mockRevokeObjectURL).not.toHaveBeenCalled();
+    const revoke = timeout.mock.calls.find(([, ms]) => ms === OBJECT_URL_REVOKE_DELAY_MS);
+    expect(revoke).toBeDefined();
+    (revoke![0] as () => void)();
     expect(mockRevokeObjectURL).toHaveBeenCalledTimes(1);
+    timeout.mockRestore();
   });
 
   it('creates the download from binary Blob archive data', async () => {

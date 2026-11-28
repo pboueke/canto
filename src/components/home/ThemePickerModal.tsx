@@ -4,7 +4,7 @@ import { useTheme } from '@/hooks/useTheme';
 import { useI18n } from '@/hooks/useI18n';
 import { useFontPrefs } from '@/contexts/FontPrefsContext';
 import { type FontFamily, type FontSize, FONT_FAMILIES, FONT_SIZES } from '@/lib/font';
-import { type ThemeName, themes, themeNames } from '@/styles/themes';
+import { type ThemeName, themes, themeNames, THEME_DISPLAY_NAMES } from '@/styles/themes';
 import { webModalContent } from '@/styles/web';
 import { PrivacyShield } from '@/components/common/PrivacyShield';
 
@@ -15,19 +15,6 @@ interface ThemePickerModalProps {
   selectedTheme?: ThemeName;
   onSelect?: (name: ThemeName | null) => void;
 }
-
-const THEME_DISPLAY_NAMES: Record<ThemeName, string> = {
-  light: 'Light',
-  dark: 'Dark',
-  monokai: 'Monokai',
-  solarized: 'Solarized',
-  nord: 'Nord',
-  dracula: 'Dracula',
-  everforest: 'Everforest',
-  rosepine: 'Rosé Pine',
-  onecyan: 'One Cyan',
-  gruvbox: 'Gruvbox',
-};
 
 function ThemePreview({ name, isActive }: { name: ThemeName; isActive: boolean }) {
   const t = themes[name];

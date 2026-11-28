@@ -9,6 +9,7 @@ import { getLocalStore } from '@/hooks/useStorage';
 import { aesGcmEncryptBytes, releaseAndZeroAesKey } from '@/lib/encryption/utils';
 import { assertUsableDerivedKey } from '@/lib/storage/integrity';
 import { ExportError, classifyExportDataFailure, isExportError } from './export-errors';
+import { downloadBlob } from '@/lib/web-download';
 
 export type { ExportManifest } from 'canto-data/format';
 export type { ExportErrorKind } from './export-errors';
@@ -146,12 +147,7 @@ export async function exportJournal(
     const safeName = journal.title.replace(/[^a-zA-Z0-9_-]/g, '_');
     const fileName = `${safeName}.canto.zip`;
 
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = fileName;
-    a.click();
-    URL.revokeObjectURL(url);
+    downloadBlob(blob, fileName);
   } catch (err) {
     if (isExportError(err)) throw err;
     throw new ExportError('archive', 'The backup archive could not be created.', err);

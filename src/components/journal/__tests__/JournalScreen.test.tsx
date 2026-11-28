@@ -113,8 +113,13 @@ jest.mock('@/contexts/JournalKeyContext', () => ({
       mockLockListeners.push(listener);
       return () => undefined;
     },
+    onAutoLock: (listener: () => void) => {
+      mockAutoLockListeners.push(listener);
+      return () => undefined;
+    },
   }),
 }));
+const mockAutoLockListeners: (() => void)[] = [];
 
 jest.mock('@/hooks/useFilter', () => ({
   useFilter: (pages: unknown[]) => ({
@@ -373,6 +378,14 @@ describe('JournalScreen open scheduling', () => {
     rerender(<JournalScreen />);
     expect(getByTestId('journal-locked')).toBeTruthy();
     expect(queryByTestId('new-page')).toBeNull();
+  });
+
+  it('hides every page as soon as an auto-lock starts (Low)', () => {
+    const { getByTestId } = render(<JournalScreen />);
+    act(() => {
+      for (const listener of mockAutoLockListeners) listener();
+    });
+    expect(getByTestId('journal-locked')).toBeTruthy();
   });
 
   it('shows the integrity panel instead of bouncing home for a verified-but-unreadable journal', () => {

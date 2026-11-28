@@ -54,10 +54,27 @@ import { generateUUID, releaseAndZeroAesKey } from '@/lib/encryption/utils';
 import { chunkedContentForByteLength } from '@/lib/storage/attachment-content';
 import { blobAttachmentChunks, nativeAttachmentChunks } from '@/lib/storage/attachment-ingestion';
 import { persistPickedImage, type PickedAttachmentSource } from '@/lib/image-ingestion';
+import { localeFor } from '@/i18n/locale';
 import type { Attachment, Comment, GeoLocation, Page } from 'canto-data';
 
 /** Idle time after the last edit before the encrypted draft is persisted. */
 const DRAFT_SAVE_DELAY_MS = 3_000;
+
+/**
+ * File extension for a picked asset. Web pickers return `blob:`/`data:` URIs
+ * whose "extension" is part of an opaque id, so the MIME type decides there.
+ */
+function pickedExtension(uri: string, mimeType: string | undefined, fallback: string): string {
+  if (uri.startsWith('blob:') || uri.startsWith('data:')) {
+    const subtype = mimeType?.split('/')[1]?.split(/[;+]/)[0]?.toLowerCase();
+    if (!subtype) return fallback;
+    return subtype === 'jpeg' ? 'jpg' : subtype.replace(/[^a-z0-9]/g, '') || fallback;
+  }
+  const last = uri.split('/').pop() ?? '';
+  const dot = last.lastIndexOf('.');
+  const ext = dot > 0 ? last.slice(dot + 1).toLowerCase() : '';
+  return /^[a-z0-9]{1,10}$/.test(ext) ? ext : fallback;
+}
 
 function attachmentSource(uri: string, webFile?: Blob): PickedAttachmentSource {
   if (Platform.OS === 'web') {
@@ -71,7 +88,16 @@ function attachmentSource(uri: string, webFile?: Blob): PickedAttachmentSource {
   return { size: file.size, chunks: () => nativeAttachmentChunks(file) };
 }
 
+/**
+ * A different page (or journal) is a different editor: keying the editor by
+ * its route params resets every draft, edit flag, and per-page ref on change.
+ */
 export default function PageScreen() {
+  const { id, journalId } = useLocalSearchParams<{ id: string; journalId: string }>();
+  return <PageEditor key={`${journalId ?? ''}/${id ?? ''}`} />;
+}
+
+function PageEditor() {
   const { id, journalId, edit, themeOverride } = useLocalSearchParams<{
     id: string;
     journalId: string;
@@ -79,7 +105,7 @@ export default function PageScreen() {
     themeOverride?: string;
   }>();
   const { theme: globalTheme, setThemeName } = useTheme();
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const { fontFamily, fontSize } = useFontPrefs();
 
   const overrideRawTheme =
@@ -133,6 +159,19 @@ export default function PageScreen() {
   // guard it again on the way out.
   const deletedRef = useRef(false);
   const isLockedNow = useCallback(() => revokedRef.current || lockingRef.current, []);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  // After any awaited OS picker or permission prompt: the journal may have
+  // been locked (or its key replaced) while the system UI was open.
+  const canStillWrite = useCallback(
+    () => mountedRef.current && leaseIsLive() && !isLockedNow(),
+    [leaseIsLive, isLockedNow],
+  );
   const navigation = useNavigation();
 
   // Latest editor state for the lock/background flush, which is registered
@@ -237,7 +276,7 @@ export default function PageScreen() {
     restoreCheckedRef.current = true;
     void getDraft(journalId, id, derivedKey)
       .then((stored) => {
-        if (!stored || unsavedRef.current || revokedRef.current) return;
+        if (!stored || !mountedRef.current || unsavedRef.current || isLockedNow()) return;
         const restore = () => {
           setDraft(stored);
           setIsEditing(true);
@@ -262,7 +301,7 @@ export default function PageScreen() {
       .catch(() => {
         // A draft that cannot be read is simply not offered.
       });
-  }, [journalId, id, page, derivedKey, t]);
+  }, [journalId, id, page, derivedKey, t, isLockedNow]);
 
   // Settles once the stored draft is gone, so callers that leave the editor
   // can wait for it: the journal list re-reads drafts on focus and would
@@ -344,14 +383,16 @@ export default function PageScreen() {
     return unsubscribe;
   }, [navigation, isEditing, isDirty, page, t, forgetDraft]);
 
-  const updateDraft = useCallback(
-    (updates: Partial<Page>) => {
-      if (!draft) return;
-      setDraft({ ...draft, ...updates });
-      setIsDirty(true);
-    },
-    [draft],
-  );
+  // Functional: picker results resolve in any order, and each must apply
+  // to the latest draft rather than to the one captured when it started.
+  const updateDraft = useCallback((updates: Partial<Page> | ((current: Page) => Partial<Page>)) => {
+    setDraft((current) =>
+      current
+        ? { ...current, ...(typeof updates === 'function' ? updates(current) : updates) }
+        : current,
+    );
+    setIsDirty(true);
+  }, []);
 
   const handleSave = useCallback(async () => {
     if (!draft) return;
@@ -418,7 +459,7 @@ export default function PageScreen() {
         } catch (err) {
           // Nothing was deleted: keep the draft and the unsaved-changes guard.
           deletedRef.current = false;
-          notify('Error', err instanceof Error ? err.message : String(err));
+          notify(t.common.error, err instanceof Error ? err.message : String(err));
           return;
         }
         // Deleting the page discards its draft too; leave without a
@@ -459,6 +500,7 @@ export default function PageScreen() {
       let result: ImagePicker.ImagePickerResult;
       if (input === 'camera') {
         const perm = await ImagePicker.requestCameraPermissionsAsync();
+        if (!canStillWrite()) return;
         if (!perm.granted) {
           notify(t.page.cameraPermissionDenied);
           return;
@@ -475,11 +517,11 @@ export default function PageScreen() {
           base64: false,
         });
       }
-      if (result.canceled || !result.assets[0]) return;
+      if (!canStillWrite() || result.canceled || !result.assets[0]) return;
 
       const asset = result.assets[0];
       const source = attachmentSource(asset.uri, asset.file);
-      const ext = asset.uri.split('.').pop() ?? 'jpg';
+      const ext = pickedExtension(asset.uri, asset.mimeType ?? asset.file?.type, 'jpg');
       const attachment: Attachment = {
         id: generateUUID(),
         path: '',
@@ -497,23 +539,25 @@ export default function PageScreen() {
           source,
           save: (chunks) => saveAttachmentStream(journalId!, id!, attachment, chunks),
         });
-        const hasVisibleImage = draft.images.some((image) => !image.deleted);
-        updateDraft({
-          images: [...draft.images, persisted.attachment],
-          ...(hasVisibleImage || !persisted.thumbnail ? {} : { thumbnail: persisted.thumbnail }),
-        });
+        if (!canStillWrite()) return;
+        updateDraft((current) => ({
+          images: [...current.images, persisted.attachment],
+          ...(current.images.some((image) => !image.deleted) || !persisted.thumbnail
+            ? {}
+            : { thumbnail: persisted.thumbnail }),
+        }));
       } catch (err) {
-        notify('Error', err instanceof Error ? err.message : String(err));
+        notify(t.common.error, err instanceof Error ? err.message : String(err));
       }
     },
-    [draft, journalId, id, saveAttachmentStream, updateDraft, t],
+    [draft, journalId, id, saveAttachmentStream, updateDraft, t, canStillWrite],
   );
 
   const handleAddFile = useCallback(
     async (encrypted: boolean) => {
       if (!draft || !journalId || !id) return;
       const result = await DocumentPicker.getDocumentAsync({ copyToCacheDirectory: true });
-      if (result.canceled || !result.assets[0]) return;
+      if (!canStillWrite() || result.canceled || !result.assets[0]) return;
 
       const asset = result.assets[0];
       const source = attachmentSource(asset.uri, asset.file);
@@ -531,78 +575,91 @@ export default function PageScreen() {
       try {
         const path = await saveAttachmentStream(journalId!, id!, attachment, source.chunks());
         attachment.path = path;
-        updateDraft({ files: [...draft.files, attachment] });
+        if (!canStillWrite()) return;
+        updateDraft((current) => ({ files: [...current.files, attachment] }));
       } catch (err) {
-        notify('Error', err instanceof Error ? err.message : String(err));
+        notify(t.common.error, err instanceof Error ? err.message : String(err));
       }
     },
-    [draft, journalId, id, saveAttachmentStream, updateDraft],
+    [draft, journalId, id, saveAttachmentStream, updateDraft, t, canStillWrite],
   );
 
   const handleAddLocation = useCallback(async () => {
     if (!draft) return;
-    const { status } = await Location.requestForegroundPermissionsAsync();
-    if (status !== 'granted') return;
+    try {
+      const { status } = await Location.requestForegroundPermissionsAsync();
+      if (!canStillWrite() || status !== 'granted') return;
 
-    const loc = await Location.getCurrentPositionAsync({});
-    const geo: GeoLocation = {
-      latitude: loc.coords.latitude,
-      longitude: loc.coords.longitude,
-      altitude: loc.coords.altitude ?? undefined,
-      accuracy: loc.coords.accuracy ?? undefined,
-    };
-    updateDraft({ location: geo });
-  }, [draft, updateDraft]);
+      const loc = await Location.getCurrentPositionAsync({});
+      if (!canStillWrite()) return;
+      const geo: GeoLocation = {
+        latitude: loc.coords.latitude,
+        longitude: loc.coords.longitude,
+        altitude: loc.coords.altitude ?? undefined,
+        accuracy: loc.coords.accuracy ?? undefined,
+      };
+      updateDraft({ location: geo });
+    } catch {
+      notify(t.common.error, t.page.locationError);
+    }
+  }, [draft, updateDraft, canStillWrite, t]);
 
   const handleRemoveImage = useCallback(
     (imageId: string) => {
-      if (!draft) return;
-      updateDraft({
-        images: draft.images.map((img) => (img.id === imageId ? { ...img, deleted: true } : img)),
-        ...(draft.images.find((img) => !img.deleted)?.id === imageId
+      updateDraft((current) => ({
+        images: current.images.map((img) => (img.id === imageId ? { ...img, deleted: true } : img)),
+        ...(current.images.find((img) => !img.deleted)?.id === imageId
           ? { thumbnail: undefined }
           : {}),
-      });
+      }));
     },
-    [draft, updateDraft],
+    [updateDraft],
   );
 
   const handleMoveImage = useCallback(
     (imageId: string, direction: 'left' | 'right', encrypted: boolean) => {
       if (!draft) return;
-      const list = [...draft.images];
-      const filtered = list.filter((img) => img.encrypted === encrypted && !img.deleted);
+      const filtered = draft.images.filter((img) => img.encrypted === encrypted && !img.deleted);
       const idx = filtered.findIndex((img) => img.id === imageId);
       if (idx < 0) return;
 
       const swapIdx = direction === 'left' ? idx - 1 : idx + 1;
       if (swapIdx < 0 || swapIdx >= filtered.length) return;
 
-      const listIdx1 = list.findIndex((img) => img.id === filtered[idx].id);
-      const listIdx2 = list.findIndex((img) => img.id === filtered[swapIdx].id);
-      [list[listIdx1], list[listIdx2]] = [list[listIdx2], list[listIdx1]];
-      updateDraft({ images: list, thumbnail: undefined });
+      const first = filtered[idx].id;
+      const second = filtered[swapIdx].id;
+      updateDraft((current) => {
+        const list = [...current.images];
+        const listIdx1 = list.findIndex((img) => img.id === first);
+        const listIdx2 = list.findIndex((img) => img.id === second);
+        if (listIdx1 < 0 || listIdx2 < 0) return {};
+        [list[listIdx1], list[listIdx2]] = [list[listIdx2], list[listIdx1]];
+        return { images: list, thumbnail: undefined };
+      });
     },
     [draft, updateDraft],
   );
 
   const handleRemoveFile = useCallback(
     (fileId: string) => {
-      if (!draft) return;
-      updateDraft({
-        files: draft.files.map((f) => (f.id === fileId ? { ...f, deleted: true } : f)),
-      });
+      updateDraft((current) => ({
+        files: current.files.map((f) => (f.id === fileId ? { ...f, deleted: true } : f)),
+      }));
     },
-    [draft, updateDraft],
+    [updateDraft],
   );
 
   const handleOpenFile = useCallback(
     async (file: Attachment) => {
-      const data = await getAttachment(file.path, file.encrypted);
-      if (!data) return;
-      await downloadAttachment(data, file.name);
+      try {
+        const data = await getAttachment(file.path, file.encrypted);
+        if (!data) return;
+        await downloadAttachment(data, file.name);
+      } catch (err) {
+        notify(t.common.error, err instanceof Error ? err.message : String(err));
+      }
     },
-    [getAttachment],
+    [getAttachment, t],
   );
 
   const handleDownloadImage = useCallback(
@@ -612,39 +669,37 @@ export default function PageScreen() {
         if (!data) return;
         await downloadAttachment(data, image.name);
       } catch (err) {
-        notify('Error', err instanceof Error ? err.message : String(err));
+        notify(t.common.error, err instanceof Error ? err.message : String(err));
       }
     },
-    [getAttachment],
+    [getAttachment, t],
   );
 
   const handleSaveComment = useCallback(
     (text: string, existingId?: string) => {
-      if (!draft) return;
       if (existingId) {
-        updateDraft({
-          comments: draft.comments.map((c) => (c.id === existingId ? { ...c, text } : c)),
-        });
+        updateDraft((current) => ({
+          comments: current.comments.map((c) => (c.id === existingId ? { ...c, text } : c)),
+        }));
       } else {
         const newComment: Comment = {
           id: generateUUID(),
           text,
           date: new Date().toISOString(),
         };
-        updateDraft({ comments: [...draft.comments, newComment] });
+        updateDraft((current) => ({ comments: [...current.comments, newComment] }));
       }
     },
-    [draft, updateDraft],
+    [updateDraft],
   );
 
   const handleDeleteComment = useCallback(
     (commentId: string) => {
-      if (!draft) return;
-      updateDraft({
-        comments: draft.comments.filter((c) => c.id !== commentId),
-      });
+      updateDraft((current) => ({
+        comments: current.comments.filter((c) => c.id !== commentId),
+      }));
     },
-    [draft, updateDraft],
+    [updateDraft],
   );
 
   const loadImage = useCallback(
@@ -698,6 +753,35 @@ export default function PageScreen() {
     );
   }
 
+  if (pageError && !page) {
+    return (
+      <ThemeContext.Provider value={themeContextValue}>
+        <View
+          style={[styles.container, styles.centered, { backgroundColor: theme.colors.background }]}
+        >
+          <Text
+            style={[
+              styles.errorText,
+              { color: theme.colors.text, fontFamily: theme.fonts.regular },
+            ]}
+          >
+            {t.page.loadError}
+          </Text>
+          <Pressable
+            onPress={safeBack}
+            accessibilityRole="button"
+            accessibilityLabel={t.common.back}
+            style={[styles.errorButton, { borderColor: theme.colors.border }]}
+          >
+            <Text style={{ color: theme.colors.primary, fontFamily: theme.fonts.bold }}>
+              {t.common.back}
+            </Text>
+          </Pressable>
+        </View>
+      </ThemeContext.Provider>
+    );
+  }
+
   if (loading) {
     return (
       <ThemeContext.Provider value={themeContextValue}>
@@ -719,8 +803,14 @@ export default function PageScreen() {
   }
 
   const dateObj = new Date(draft.date);
-  const dateStr = dateObj.toLocaleDateString();
-  const timeStr = dateObj.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const locale = localeFor(lang);
+  const use24h = journalOverview?.metadata?.settings?.use24h ?? false;
+  const dateStr = dateObj.toLocaleDateString(locale);
+  const timeStr = dateObj.toLocaleTimeString(locale, {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: !use24h,
+  });
 
   const plainImages = draft.images.filter((img) => !img.encrypted);
   const encryptedImages = draft.images.filter((img) => img.encrypted);
@@ -850,6 +940,7 @@ export default function PageScreen() {
         <FloatingActionButton
           featherIcon={isEditing ? 'check' : 'edit-2'}
           onPress={isEditing ? handleSave : handleToggleEdit}
+          accessibilityLabel={isEditing ? t.page.savePage : t.page.editPage}
           backgroundColor={
             isEditing
               ? theme.colors.popAction.save.background
@@ -862,6 +953,7 @@ export default function PageScreen() {
           <FloatingActionButton
             icon="+"
             onPress={() => setAddPopupVisible(true)}
+            accessibilityLabel={t.page.addAttachment}
             backgroundColor={theme.colors.popAction.new.background}
             color={theme.colors.popAction.new.text}
             bottom={90}
@@ -872,6 +964,7 @@ export default function PageScreen() {
           <FloatingActionButton
             featherIcon="trash-2"
             onPress={handleDelete}
+            accessibilityLabel={t.page.deletePage}
             backgroundColor={theme.colors.popAction.delete.background}
             color={theme.colors.popAction.delete.text}
             position="left"
@@ -939,5 +1032,17 @@ const styles = StyleSheet.create({
   },
   draftBannerAction: {
     fontSize: 14,
+  },
+  errorText: {
+    fontSize: 16,
+    textAlign: 'center',
+    marginHorizontal: 24,
+    marginBottom: 16,
+  },
+  errorButton: {
+    borderWidth: 1,
+    borderRadius: 8,
+    paddingHorizontal: 20,
+    paddingVertical: 10,
   },
 });

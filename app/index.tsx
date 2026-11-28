@@ -38,6 +38,7 @@ export default function HomeScreen() {
   const router = useRouter();
   const params = useLocalSearchParams<{ fromOnboarding?: string }>();
   const { journals, loading, error, refresh } = useJournals();
+  const openingRef = useRef(false);
   const recoveryCode =
     error instanceof StorageIntegrityError &&
     (error.code === 'DEVICE_KEY_UNAVAILABLE' || error.code === 'INDEX_UNREADABLE')
@@ -146,6 +147,18 @@ export default function HomeScreen() {
   }
 
   async function handleJournalPress(journal: Journal) {
+    // A second tap while the first is still unlocking/deriving must not open
+    // the journal twice (or run PBKDF2 twice).
+    if (openingRef.current) return;
+    openingRef.current = true;
+    try {
+      await openJournal(journal);
+    } finally {
+      openingRef.current = false;
+    }
+  }
+
+  async function openJournal(journal: Journal) {
     // Biometric gate: skip on web (biometric is unavailable), fall through to password.
     // For password-protected biometric journals, attempt hardware-backed SecureStore
     // key retrieval first so biometric unlock avoids redundant password re-entry.
@@ -333,6 +346,32 @@ export default function HomeScreen() {
             <DiagnosticsCopyButton code={recoveryCode} />
           </View>
         </ScrollView>
+      ) : error ? (
+        // Any other read failure is not an empty library either.
+        <View style={styles.centered}>
+          <Text
+            style={[
+              styles.emptyText,
+              { color: theme.colors.textSecondary, fontFamily: theme.fonts.regular },
+            ]}
+          >
+            {t.home.loadError}
+          </Text>
+          <Pressable
+            onPress={refresh}
+            accessibilityRole="button"
+            style={[styles.recoveryRetry, { backgroundColor: theme.colors.highlight }]}
+          >
+            <Text
+              style={[
+                styles.recoveryRetryText,
+                { color: theme.colors.text, fontFamily: theme.fonts.bold },
+              ]}
+            >
+              {t.dataIntegrity.retry}
+            </Text>
+          </Pressable>
+        </View>
       ) : journals.length === 0 ? (
         <View style={styles.centered}>
           <Text
@@ -360,7 +399,13 @@ export default function HomeScreen() {
         </ScrollView>
       )}
 
-      <Modal visible={unlocking} transparent animationType="fade">
+      <Modal
+        visible={unlocking}
+        transparent
+        animationType="fade"
+        // Key derivation cannot be interrupted; Android back simply waits.
+        onRequestClose={() => undefined}
+      >
         <View style={styles.unlockingOverlay}>
           <View
             style={[

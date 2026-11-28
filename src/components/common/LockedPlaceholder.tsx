@@ -2,6 +2,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { router } from 'expo-router';
 import { useTheme } from '@/hooks/useTheme';
+import { getContrastText } from '@/styles/themes';
 import { useI18n } from '@/hooks/useI18n';
 
 /** Leave every journal screen for the home list, where journals are unlocked. */
@@ -40,7 +41,12 @@ export function LockedPlaceholder() {
         onPress={backToJournals}
         style={[styles.button, { backgroundColor: theme.colors.primary }]}
       >
-        <Text style={[styles.buttonText, { fontFamily: theme.fonts.bold }]}>
+        <Text
+          style={[
+            styles.buttonText,
+            { color: getContrastText(theme.colors.primary), fontFamily: theme.fonts.bold },
+          ]}
+        >
           {t.journalIntegrity.back}
         </Text>
       </Pressable>
@@ -56,7 +62,6 @@ const styles = StyleSheet.create({
     borderRadius: 8,
   },
   buttonText: {
-    color: '#FFFFFF',
     fontSize: 15,
   },
   container: {

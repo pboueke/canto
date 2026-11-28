@@ -14,20 +14,28 @@ export function useKeyLease(journalId?: string | null): {
   locked: boolean;
   lease: KeyLease | null;
 } {
-  const { createLease, getKey, isLeaseValid, onJournalLocked } = useJournalKeys();
+  const { createLease, getKey, isLeaseValid, onJournalKeyChanged, onJournalLocked } =
+    useJournalKeys();
   const [epoch, setEpoch] = useState<number | null>(null);
 
   useEffect(() => {
-    if (!journalId || !getKey(journalId)) {
+    if (!journalId) {
       setEpoch(null);
       return;
     }
-    const lease = createLease(journalId);
-    setEpoch(lease.epoch);
-    return onJournalLocked(journalId, () => {
+    // A key can arrive after mount (direct route, late auto-derivation) or be
+    // replaced by a password change; either starts a new epoch to follow.
+    const capture = () => setEpoch(getKey(journalId) ? createLease(journalId).epoch : null);
+    capture();
+    const offKeyChanged = onJournalKeyChanged(journalId, capture);
+    const offLocked = onJournalLocked(journalId, () => {
       setEpoch(null);
     });
-  }, [journalId, createLease, getKey, onJournalLocked]);
+    return () => {
+      offKeyChanged();
+      offLocked();
+    };
+  }, [journalId, createLease, getKey, onJournalKeyChanged, onJournalLocked]);
 
   const lease: KeyLease | null = epoch === null || !journalId ? null : { journalId, epoch };
   const locked = !lease || !isLeaseValid(lease);

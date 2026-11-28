@@ -3,6 +3,7 @@ import { Modal, Pressable, StyleSheet, Switch, Text, View } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { useTheme } from '@/hooks/useTheme';
 import { useI18n } from '@/hooks/useI18n';
+import { localeFor } from '@/i18n/locale';
 import { useGoogleAuth } from '@/contexts/GoogleAuthContext';
 import { useSyncManager, useSyncState } from '@/contexts/SyncManagerContext';
 import { useSaveJournal } from '@/hooks/useStorage';
@@ -159,7 +160,7 @@ export function SyncModal({
   );
 
   const lastSyncedText = syncState.lastSynced
-    ? new Date(syncState.lastSynced).toLocaleString()
+    ? new Date(syncState.lastSynced).toLocaleString(localeFor(lang))
     : t.sync.neverSynced;
 
   const isSyncing = syncState.status === 'syncing';

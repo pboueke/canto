@@ -72,6 +72,11 @@ interface JournalKeyContextValue {
   markReadOnly(journalId: string): void;
   /** Notify mounted screens when this journal's key is revoked/locked. */
   onJournalLocked(journalId: string, callback: () => void): () => void;
+  /**
+   * Notify mounted screens when this journal receives a key (first unlock,
+   * late auto-derivation, or a password change starting a new key epoch).
+   */
+  onJournalKeyChanged(journalId: string, callback: () => void): () => void;
   /** Subscribe to lock/revocation of any journal (e.g., to cancel active syncs). */
   onAnyJournalLocked(callback: (journalId: string) => void): () => void;
   /** Whether biometric verification succeeded for this journal in the current unlock session. */
@@ -97,6 +102,7 @@ const JournalKeyContext = createContext<JournalKeyContextValue>({
   isLeaseValid: () => false,
   markReadOnly: () => {},
   onJournalLocked: () => () => {},
+  onJournalKeyChanged: () => () => {},
   onAnyJournalLocked: () => () => {},
   isBiometricVerified: () => false,
   markBiometricVerified: () => {},
@@ -118,6 +124,7 @@ export function JournalKeyProvider({ children }: { children: ReactNode }) {
   const overlayRef = useRef<OverlayState>(NO_OVERLAY);
   const privacyListenersRef = useRef(new Set<() => void>());
   const journalLockListenersRef = useRef(new Map<string, Set<() => void>>());
+  const journalKeyListenersRef = useRef(new Map<string, Set<() => void>>());
   const anyJournalLockListenersRef = useRef(new Set<(journalId: string) => void>());
   const epochsRef = useRef(new Map<string, number>());
   const readOnlyRef = useRef(new Set<string>());
@@ -142,6 +149,12 @@ export function JournalKeyProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  const notifyJournalKeyChanged = useCallback((journalId: string) => {
+    for (const listener of journalKeyListenersRef.current.get(journalId) ?? []) {
+      listener();
+    }
+  }, []);
+
   const scheduleInactivityCheckRef = useRef<() => void>(() => {});
 
   const deriveAndCache = useCallback(
@@ -156,9 +169,10 @@ export function JournalKeyProvider({ children }: { children: ReactNode }) {
       }
       lastActivityRef.current = Date.now();
       scheduleInactivityCheckRef.current();
+      notifyJournalKeyChanged(journalId);
       return key;
     },
-    [bumpEpoch],
+    [bumpEpoch, notifyJournalKeyChanged],
   );
 
   const setKey = useCallback(
@@ -171,8 +185,9 @@ export function JournalKeyProvider({ children }: { children: ReactNode }) {
       }
       lastActivityRef.current = Date.now();
       scheduleInactivityCheckRef.current();
+      notifyJournalKeyChanged(journalId);
     },
-    [bumpEpoch],
+    [bumpEpoch, notifyJournalKeyChanged],
   );
 
   const getKey = useCallback((journalId: string) => {
@@ -246,6 +261,16 @@ export function JournalKeyProvider({ children }: { children: ReactNode }) {
     return () => {
       listeners.delete(callback);
       if (listeners.size === 0) journalLockListenersRef.current.delete(journalId);
+    };
+  }, []);
+
+  const onJournalKeyChanged = useCallback((journalId: string, callback: () => void) => {
+    const listeners = journalKeyListenersRef.current.get(journalId) ?? new Set<() => void>();
+    listeners.add(callback);
+    journalKeyListenersRef.current.set(journalId, listeners);
+    return () => {
+      listeners.delete(callback);
+      if (listeners.size === 0) journalKeyListenersRef.current.delete(journalId);
     };
   }, []);
 
@@ -494,6 +519,7 @@ export function JournalKeyProvider({ children }: { children: ReactNode }) {
         isLeaseValid,
         markReadOnly,
         onJournalLocked,
+        onJournalKeyChanged,
         onAnyJournalLocked,
         isBiometricVerified,
         markBiometricVerified,

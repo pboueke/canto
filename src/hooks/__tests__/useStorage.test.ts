@@ -53,7 +53,6 @@ jest.mock('@/lib/storage/bootstrap', () => ({
 
 import {
   useJournals,
-  useJournal,
   useJournalOverview,
   usePage,
   useSavePage,
@@ -298,41 +297,6 @@ describe('useJournals', () => {
     });
 
     expect(result.current.journals).toHaveLength(1);
-  });
-});
-
-describe('useJournal', () => {
-  it('loads journal by id', async () => {
-    const jc = makeJournalContent();
-    mockStore.getJournal.mockResolvedValueOnce(jc);
-
-    const { result } = renderHook(() => useJournal('j1'));
-
-    await waitFor(() => expect(result.current.loading).toBe(false));
-    expect(result.current.journal).toEqual(jc);
-  });
-
-  it('handles undefined id gracefully', async () => {
-    const { result } = renderHook(() => useJournal(undefined));
-
-    await waitFor(() => expect(result.current.loading).toBe(false));
-    expect(result.current.journal).toBeNull();
-  });
-
-  it('passes derivedKey to store', async () => {
-    const key = new Uint8Array([1, 2, 3]);
-    mockStore.getJournal.mockResolvedValueOnce(null);
-
-    const { result } = renderHook(() => useJournal('j1', key));
-    await waitFor(() => expect(result.current.loading).toBe(false));
-    expect(mockStore.getJournal).toHaveBeenCalledWith('j1', key);
-  });
-
-  it('sets error on failure', async () => {
-    mockStore.getJournal.mockRejectedValueOnce(new Error('nope'));
-    const { result } = renderHook(() => useJournal('j1'));
-    await waitFor(() => expect(result.current.loading).toBe(false));
-    expect(result.current.error?.message).toBe('nope');
   });
 });
 
@@ -1199,11 +1163,6 @@ describe('non-Error storage failures', () => {
     const journals = renderHook(() => useJournals());
     await waitFor(() => expect(journals.result.current.loading).toBe(false));
     expect(journals.result.current.error?.message).toBe('journal list unavailable');
-
-    mockStore.getJournal.mockRejectedValueOnce('journal unavailable');
-    const journal = renderHook(() => useJournal('j1'));
-    await waitFor(() => expect(journal.result.current.loading).toBe(false));
-    expect(journal.result.current.error?.message).toBe('journal unavailable');
 
     mockStore.getJournalOverview.mockRejectedValueOnce('overview unavailable');
     const overview = renderHook(() => useJournalOverview('j1'));

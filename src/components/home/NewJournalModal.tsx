@@ -24,7 +24,7 @@ import { isBiometricAvailable } from '@/lib/biometric';
 import { DEFAULT_KDF_ITERATIONS, LEGACY_KDF_ITERATIONS } from '@/lib/encryption/password';
 import { deriveKey } from '@/lib/encryption/password';
 import { aesGcmDecrypt, base64ToUint8, releaseAndZeroAesKey } from '@/lib/encryption/utils';
-import { type ThemeName, themes } from '@/styles/themes';
+import { type ThemeName, themes, THEME_DISPLAY_NAMES } from '@/styles/themes';
 import { webModalContent } from '@/styles/web';
 import { inspectBackup, importJournal, hasNameConflict, resolveNameConflict } from '@/lib/backup';
 import type { AttachmentError } from '@/lib/backup/import';
@@ -40,6 +40,7 @@ import { retryWithBackoff } from '@/lib/sync/retry';
 import { formatSyncWarning } from '@/lib/sync/warnings';
 import { describeError } from '@/lib/utils/error';
 import { PrivacyShield } from '@/components/common/PrivacyShield';
+import { getLocalStore } from '@/hooks/useStorage';
 
 type CloudImportPhase = 'idle' | 'preparing' | 'downloading';
 
@@ -82,15 +83,6 @@ interface NewJournalModalProps {
   existingTitles?: string[];
   existingIds?: string[];
 }
-
-const THEME_DISPLAY_NAMES: Record<string, string> = {
-  light: 'Light',
-  dark: 'Dark',
-  monokai: 'Monokai',
-  solarized: 'Solarized',
-  nord: 'Nord',
-  dracula: 'Dracula',
-};
 
 export function NewJournalModal({
   visible,
@@ -149,10 +141,17 @@ export function NewJournalModal({
   const [integrityWarning, setIntegrityWarning] = useState<{
     type: 'sync' | 'import';
     details: string[];
+    /** Pages the failed sync tried to download (the `{total}` in its message). */
+    total?: number;
     syncFailures?: DownloadFailure[];
     attachmentErrors?: AttachmentError[];
     retryRemote?: RemoteJournalMeta;
+    /** An import that completed with warnings: navigate only once dismissed. */
+    importedJournalId?: string;
   } | null>(null);
+  // A key derived for a password-protected backup is reused if the import
+  // then stops for a rename, rather than running PBKDF2 a second time.
+  const pendingImportKeyRef = useRef<Uint8Array | null>(null);
 
   useEffect(() => {
     isBiometricAvailable().then(setBiometricSupported);
@@ -330,7 +329,6 @@ export function NewJournalModal({
       let current = 0;
 
       // Download and decrypt each page
-      const { getLocalStore } = await import('@/hooks/useStorage');
       const localStore = await getLocalStore();
       const importWarnings: { name: string; size?: number; reason: string; pageId: string }[] = [];
       const downloadFailures: DownloadFailure[] = [];
@@ -407,6 +405,7 @@ export function NewJournalModal({
         setIntegrityWarning({
           type: 'sync',
           details: downloadFailures.map((f) => `${f.name}: ${f.reason}`),
+          total,
           syncFailures: downloadFailures,
           retryRemote: remote,
         });
@@ -447,9 +446,10 @@ export function NewJournalModal({
         // The journal is safely imported, but unsafe legacy attachments remain
         // absent. Show the same localized, per-file result as normal sync;
         // never leave this important state in a console-only English warning.
-        onImportComplete?.(journal.id);
+        // Navigation waits until the user has read it.
         setIntegrityWarning({
           type: 'import',
+          importedJournalId: journal.id,
           details: importWarnings.map((warning) =>
             formatSyncWarning(warning, lang, {
               legacyAttachmentTooLarge: t.sync.syncDeferredAttachments,
@@ -467,7 +467,6 @@ export function NewJournalModal({
     } catch (err) {
       if (incompleteJournalId) {
         try {
-          const { getLocalStore } = await import('@/hooks/useStorage');
           const localStore = await getLocalStore();
           await localStore.abortJournalImport?.(incompleteJournalId);
         } catch (cleanupErr) {
@@ -483,7 +482,23 @@ export function NewJournalModal({
     }
   }
 
+  function releasePendingImportKey() {
+    if (pendingImportKeyRef.current) releaseAndZeroAesKey(pendingImportKeyRef.current);
+    pendingImportKeyRef.current = null;
+  }
+
+  function dismissIntegrityWarning() {
+    const completed = integrityWarning?.importedJournalId;
+    setIntegrityWarning(null);
+    if (integrityWarning?.type === 'import') {
+      resetForm();
+      onClose();
+    }
+    if (completed) onImportComplete?.(completed);
+  }
+
   function resetImportState() {
+    releasePendingImportKey();
     setImportFileUri(null);
     setImportSourceFingerprint(undefined);
     setImportNeedsPassword(false);
@@ -595,7 +610,10 @@ export function NewJournalModal({
         setImportNewTitle(resolveNameConflict(importOriginalTitle, existingTitles));
         setImportRenameNeeded(true);
         setImporting(false);
-        // Key will be re-derived after rename; zero this temporary copy in finally.
+        // Kept for the rename step; zeroed there or when the import is reset.
+        releasePendingImportKey();
+        pendingImportKeyRef.current = key ?? null;
+        key = undefined;
         return;
       }
 
@@ -615,9 +633,10 @@ export function NewJournalModal({
     setImportRenameNeeded(false);
     await new Promise((r) => setTimeout(r, 100));
 
-    let key: Uint8Array | undefined;
+    let key: Uint8Array | undefined = pendingImportKeyRef.current ?? undefined;
+    pendingImportKeyRef.current = null;
     try {
-      if (importSalt && importPassword) {
+      if (!key && importSalt && importPassword) {
         const saltBytes = base64ToUint8(importSalt);
         const iterations = importKdfIterations ?? LEGACY_KDF_ITERATIONS;
         key = await deriveKey(importPassword, saltBytes, iterations);
@@ -654,14 +673,14 @@ export function NewJournalModal({
 
       if (imported.attachmentErrors && imported.attachmentErrors.length > 0) {
         // Show warning but still complete the import
+        // The journal is imported; the modal closes and navigates once the
+        // user has acknowledged which attachments are missing.
         setIntegrityWarning({
           type: 'import',
           details: imported.attachmentErrors.map((e) => e.name),
           attachmentErrors: imported.attachmentErrors,
+          importedJournalId: imported.journalId,
         });
-        // Don't close yet — the warning modal will show.
-        // The journal is already imported, so call onImportComplete.
-        onImportComplete?.(imported.journalId);
       } else {
         resetForm();
         onClose();
@@ -872,7 +891,7 @@ export function NewJournalModal({
                       ]}
                     >
                       {themeOverride && themeOverride in themes
-                        ? (THEME_DISPLAY_NAMES[themeOverride] ?? themeOverride)
+                        ? (THEME_DISPLAY_NAMES[themeOverride as ThemeName] ?? themeOverride)
                         : t.journalSettings.useGlobalTheme}
                     </Text>
                     <Feather name="chevron-right" size={18} color={theme.colors.textSecondary} />
@@ -1500,13 +1519,7 @@ export function NewJournalModal({
       {/* Data integrity warning */}
       <DataIntegrityWarningModal
         visible={integrityWarning !== null}
-        onClose={() => {
-          setIntegrityWarning(null);
-          if (integrityWarning?.type === 'import') {
-            resetForm();
-            onClose();
-          }
-        }}
+        onClose={dismissIntegrityWarning}
         title={
           integrityWarning?.type === 'sync'
             ? t.dataIntegrity.syncWarningTitle
@@ -1516,7 +1529,10 @@ export function NewJournalModal({
           integrityWarning?.type === 'sync'
             ? t.dataIntegrity.syncWarningDesc
                 .replace('{failed}', String(integrityWarning?.details.length ?? 0))
-                .replace('{total}', String(integrityWarning?.details.length ?? 0))
+                .replace(
+                  '{total}',
+                  String(integrityWarning?.total ?? integrityWarning?.details.length ?? 0),
+                )
             : t.dataIntegrity.importWarningDesc.replace(
                 '{count}',
                 String(integrityWarning?.details.length ?? 0),
@@ -1552,11 +1568,7 @@ export function NewJournalModal({
                 {
                   label: t.dataIntegrity.acknowledge,
                   variant: 'primary' as const,
-                  onPress: () => {
-                    setIntegrityWarning(null);
-                    resetForm();
-                    onClose();
-                  },
+                  onPress: dismissIntegrityWarning,
                 },
               ]
         }

@@ -1,10 +1,21 @@
 import React from 'react';
-import { fireEvent, render, waitFor } from '@testing-library/react-native';
+import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
+import { Modal, Switch } from 'react-native';
 import type { JournalContent } from 'canto-data';
 import { ExportJournalModal } from '../ExportJournalModal';
 
 const mockGetJournal = jest.fn();
 const mockExportJournal = jest.fn();
+const mockTouchActivity = jest.fn();
+const mockOverlay = { covered: false, locked: false, locking: false };
+jest.mock('@/contexts/JournalKeyContext', () => ({
+  useJournalKeys: () => ({
+    touchActivity: mockTouchActivity,
+    getOverlayState: () => mockOverlay,
+    subscribePrivacyCover: () => () => {},
+    dismissLockScreen: jest.fn(),
+  }),
+}));
 
 jest.mock('@expo/vector-icons', () => ({ Feather: () => null }));
 jest.mock('@/styles/web', () => ({ webModalContent: {} }));
@@ -166,5 +177,53 @@ describe('ExportJournalModal', () => {
         getByText('Some journal data could not be read. No files were changed or deleted.'),
       ).toBeTruthy(),
     );
+  });
+
+  it('keeps the session active while a long export loads its pages (M7)', async () => {
+    jest.useFakeTimers();
+    try {
+      let finish!: (value: JournalContent) => void;
+      mockGetJournal.mockReturnValue(new Promise<JournalContent>((resolve) => (finish = resolve)));
+      mockExportJournal.mockResolvedValue(undefined);
+      const screen = render(<ExportJournalModal visible journal={metadata} onClose={jest.fn()} />);
+      fireEvent.press(
+        screen.getByText(require('@/i18n/dictionaries').dictionaries.en.backup.export),
+      );
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(25_000);
+      });
+      expect(mockTouchActivity.mock.calls.length).toBeGreaterThanOrEqual(3);
+      await act(async () => {
+        finish({ ...metadata, pages: [] });
+        await jest.runOnlyPendingTimersAsync();
+      });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('follows the journal secure flag and cannot be closed mid-export (M7)', async () => {
+    const onClose = jest.fn();
+    let finish!: (value: JournalContent) => void;
+    mockGetJournal.mockReturnValue(new Promise<JournalContent>((resolve) => (finish = resolve)));
+    mockExportJournal.mockResolvedValue(undefined);
+    // A password added while the modal is mounted defaults the export to encrypted.
+    const screen = render(<ExportJournalModal visible journal={metadata} onClose={onClose} />);
+    expect(screen.UNSAFE_queryByType(Switch)).toBeNull();
+    screen.rerender(
+      <ExportJournalModal visible journal={{ ...metadata, secure: true }} onClose={onClose} />,
+    );
+    expect(screen.UNSAFE_getByType(Switch).props.value).toBe(true);
+
+    fireEvent.press(screen.getByText(require('@/i18n/dictionaries').dictionaries.en.backup.export));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 150));
+    });
+    act(() => screen.UNSAFE_getByType(Modal).props.onRequestClose());
+    expect(onClose).not.toHaveBeenCalled();
+    await act(async () => {
+      finish({ ...metadata, pages: [] });
+    });
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
   });
 });

@@ -14,6 +14,7 @@ export function NewJournalCard({ onPress }: NewJournalCardProps) {
   return (
     <Card
       onPress={onPress}
+      accessibilityLabel={t.a11y.newJournal}
       style={[
         styles.card,
         {

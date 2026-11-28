@@ -1,3 +1,4 @@
+import { OBJECT_URL_REVOKE_DELAY_MS } from '../web-download';
 /**
  * Tests for the web implementation of downloadAttachment.
  * We mock DOM APIs since this runs in a Node/Jest environment.
@@ -64,11 +65,19 @@ describe('downloadAttachment (web)', () => {
     expect(mockClick).toHaveBeenCalledTimes(1);
   });
 
-  it('cleans up object URL after download', async () => {
-    const base64 = btoa('cleanup test');
+  it('cleans up object URL only after the download has started', async () => {
+    jest.useFakeTimers();
+    try {
+      const base64 = btoa('cleanup test');
 
-    await downloadAttachment(base64, 'file.bin');
+      await downloadAttachment(base64, 'file.bin');
 
-    expect(mockRevokeObjectURL).toHaveBeenCalledWith('blob:http://localhost/fake-url');
+      // Revoking in the same task can cancel the download (Firefox, Safari).
+      expect(mockRevokeObjectURL).not.toHaveBeenCalled();
+      jest.advanceTimersByTime(OBJECT_URL_REVOKE_DELAY_MS);
+      expect(mockRevokeObjectURL).toHaveBeenCalledWith('blob:http://localhost/fake-url');
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });

@@ -6,6 +6,7 @@ import { Card } from '@/components/common/Card';
 import { Tag } from '@/components/common/Tag';
 import { useTheme } from '@/hooks/useTheme';
 import { useI18n } from '@/hooks/useI18n';
+import { localeFor } from '@/i18n/locale';
 import { useAttachment } from '@/hooks/useStorage';
 import { enqueueThumbnail } from '@/hooks/useImageQueue';
 import { useJournalKeys } from '@/contexts/JournalKeyContext';
@@ -28,7 +29,7 @@ export function PageListItem({
   onThumbnailLoadStart,
 }: PageListItemProps) {
   const { theme } = useTheme();
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const router = useRouter();
   const { getKey } = useJournalKeys();
   const derivedKey = getKey(journalId);
@@ -105,10 +106,11 @@ export function PageListItem({
   ]);
 
   const dateObj = new Date(page.date);
-  const dateStr = dateObj.toLocaleDateString();
+  const locale = localeFor(lang);
+  const dateStr = dateObj.toLocaleDateString(locale);
   const timeStr = use24h
-    ? dateObj.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })
-    : dateObj.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    ? dateObj.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit', hour12: false })
+    : dateObj.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' });
 
   return (
     <Card

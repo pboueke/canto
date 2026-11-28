@@ -3,6 +3,7 @@ import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Feather } from '@expo/vector-icons';
 import { useTheme } from '@/hooks/useTheme';
+import { openInputPicker, toLocalDateInputValue } from '@/lib/web-input';
 import { BackButton } from '@/components/common/BackButton';
 
 // Only import native DateTimePicker on non-web platforms
@@ -114,7 +115,7 @@ export function PageHeader({
         <Pressable
           onPress={() => {
             if (Platform.OS === 'web' && dateInputRef.current) {
-              dateInputRef.current.showPicker();
+              openInputPicker(dateInputRef.current);
             } else {
               setShowDatePicker(true);
             }
@@ -130,7 +131,7 @@ export function PageHeader({
         <Pressable
           onPress={() => {
             if (Platform.OS === 'web' && timeInputRef.current) {
-              timeInputRef.current.showPicker();
+              openInputPicker(timeInputRef.current);
             } else {
               setShowTimePicker(true);
             }
@@ -147,7 +148,7 @@ export function PageHeader({
           <input
             ref={dateInputRef}
             type="date"
-            value={currentDate.toISOString().slice(0, 10)}
+            value={toLocalDateInputValue(currentDate)}
             onChange={(e) => {
               const val = e.target.value;
               if (!val) return;

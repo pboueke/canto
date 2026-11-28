@@ -2,6 +2,7 @@ import { useCallback, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { useTheme } from '@/hooks/useTheme';
+import { getContrastText } from '@/styles/themes';
 import { useI18n } from '@/hooks/useI18n';
 import { DiagnosticsCopyButton } from '@/components/common/DiagnosticsCopyButton';
 import type { IntegrityCode } from '@/lib/storage/integrity';
@@ -71,7 +72,12 @@ export function JournalIntegrityPanel({
             onPress={() => setRecovering(true)}
             style={[styles.button, { backgroundColor: theme.colors.primary }]}
           >
-            <Text style={[styles.primaryText, { fontFamily: theme.fonts.bold }]}>
+            <Text
+              style={[
+                styles.primaryText,
+                { color: getContrastText(theme.colors.primary), fontFamily: theme.fonts.bold },
+              ]}
+            >
               {t.journalIntegrity.recover}
             </Text>
           </Pressable>
@@ -132,7 +138,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   primaryText: {
-    color: '#FFFFFF',
     fontSize: 14,
   },
   buttonText: {

@@ -1,6 +1,7 @@
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { useTheme } from '@/hooks/useTheme';
+import { getContrastText } from '@/styles/themes';
 import { useI18n } from '@/hooks/useI18n';
 import type { Attachment } from 'canto-data';
 
@@ -62,7 +63,17 @@ export function FileRow({ files, editable, onRemove, onOpen }: FileRowProps) {
               </View>
               {ext ? (
                 <View style={[styles.extBadge, { backgroundColor: theme.colors.primary }]}>
-                  <Text style={[styles.extText, { fontFamily: theme.fonts.bold }]}>{ext}</Text>
+                  <Text
+                    style={[
+                      styles.extText,
+                      {
+                        color: getContrastText(theme.colors.primary),
+                        fontFamily: theme.fonts.bold,
+                      },
+                    ]}
+                  >
+                    {ext}
+                  </Text>
                 </View>
               ) : null}
               <Text
@@ -93,7 +104,7 @@ export function FileRow({ files, editable, onRemove, onOpen }: FileRowProps) {
                 accessibilityLabel={t.a11y.deleteFile}
                 accessibilityRole="button"
               >
-                <Feather name="x" size={12} color="#fff" />
+                <Feather name="x" size={12} color={getContrastText(theme.colors.deleteAction)} />
               </Pressable>
             )}
           </View>
@@ -139,7 +150,6 @@ const styles = StyleSheet.create({
   },
   extText: {
     fontSize: 9,
-    color: '#fff',
   },
   fileName: {
     fontSize: 10,

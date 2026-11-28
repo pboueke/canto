@@ -404,7 +404,6 @@ describe('page editor encrypted drafts', () => {
   // still flushing. Content must already be hidden, guards bypassed, and a
   // stale discard prompt must not delete the draft the lock is storing.
   it('hides content as soon as an auto-lock starts, before keys are zeroed', async () => {
-    mockGetAutoLockTimeout.mockResolvedValue(1);
     let finishFlush!: () => void;
     mockSaveDraft.mockImplementation(
       () =>
@@ -414,6 +413,9 @@ describe('page editor encrypted drafts', () => {
     );
     const { getByTestId, queryByText } = await renderEditor();
     fireEvent.press(getByTestId('page-content-edit'));
+    // Arm the 1 ms timeout only now: armed before rendering, a slow (loaded)
+    // test runner could let the inactivity deadline lock the editor first.
+    mockGetAutoLockTimeout.mockResolvedValue(1);
 
     // A discard prompt was already open when the lock fired.
     const pending = { preventDefault: jest.fn(), data: { action: { type: 'GO_BACK' } } };

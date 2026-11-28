@@ -478,9 +478,9 @@ describe('useImageQueue', () => {
       await Promise.resolve();
     });
 
-    // The queued item still drains through processNext after unmount, but it
-    // must not be published as loading because no state update can land.
-    expect(loadImage).toHaveBeenCalledTimes(2);
+    // Queued work is dropped on unmount: nothing more is decrypted (M7) and
+    // nothing is published as loading.
+    expect(loadImage).toHaveBeenCalledTimes(1);
     expect(result.current.loadingImages).not.toHaveProperty('pending');
   });
 });

@@ -1,6 +1,6 @@
 import 'react-native-get-random-values'; // CSPRNG polyfill — must be first import
 import { useCallback, useEffect, useState } from 'react';
-import { Platform, StyleSheet, View } from 'react-native';
+import { I18nManager, Platform, StyleSheet, View } from 'react-native';
 import { Stack } from 'expo-router';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useFonts } from 'expo-font';
@@ -18,6 +18,7 @@ import { CalendarScrollProvider } from '@/contexts/CalendarScrollContext';
 import { FontPrefsContext } from '@/contexts/FontPrefsContext';
 import { type CantoTheme, type ThemeName, themes, lightTheme } from '@/styles/themes';
 import { type LangCode, dictionaries } from '@/i18n/dictionaries';
+import { isRtlLang } from '@/i18n/locale';
 import {
   type FontFamily,
   type FontSize,
@@ -27,7 +28,32 @@ import {
 } from '@/lib/font';
 import { scavengeAttachmentDisplayCache } from '@/lib/attachment-display';
 
-SplashScreen.preventAutoHideAsync();
+void SplashScreen.preventAutoHideAsync().catch(() => undefined);
+
+/** Preference writes are best-effort; a failure must never reject unhandled. */
+function persistPreference(key: string, value: string): void {
+  AsyncStorage.setItem(key, value).catch((err: unknown) => {
+    console.warn('[Canto] Could not save preference:', err instanceof Error ? err.name : err);
+  });
+}
+
+/** Right-to-left layout for Arabic: Web flips immediately, native after restart. */
+function applyTextDirection(lang: LangCode): void {
+  const rtl = isRtlLang(lang);
+  if (Platform.OS === 'web') {
+    const root = (globalThis as { document?: { documentElement?: HTMLElement } }).document
+      ?.documentElement;
+    if (root) {
+      root.dir = rtl ? 'rtl' : 'ltr';
+      root.lang = lang;
+    }
+    return;
+  }
+  if (I18nManager.isRTL !== rtl) {
+    I18nManager.allowRTL(rtl);
+    I18nManager.forceRTL(rtl);
+  }
+}
 
 const THEME_KEY = 'canto:theme';
 const LANG_KEY = 'canto:lang';
@@ -41,7 +67,7 @@ export default function RootLayout() {
   const [fontFamily, setFontFamilyState] = useState<FontFamily>('default');
   const [prefsLoaded, setPrefsLoaded] = useState(false);
 
-  const [fontsLoaded] = useFonts({
+  const [fontsLoaded, fontError] = useFonts({
     'Lato-Regular': require('@/assets/fonts/Lato-Regular.ttf'),
     'Lato-Bold': require('@/assets/fonts/Lato-Bold.ttf'),
     'Lato-Light': require('@/assets/fonts/Lato-Light.ttf'),
@@ -63,59 +89,74 @@ export default function RootLayout() {
 
   useEffect(() => {
     const loadPreferences = async () => {
-      const [savedTheme, savedLang, savedFontSize, savedFontFamily] = await Promise.all([
-        AsyncStorage.getItem(THEME_KEY),
-        AsyncStorage.getItem(LANG_KEY),
-        AsyncStorage.getItem(FONT_SIZE_KEY),
-        AsyncStorage.getItem(FONT_FAMILY_KEY),
-      ]);
-      if (savedTheme && savedTheme in themes) {
-        setBaseTheme(themes[savedTheme as ThemeName]);
+      try {
+        const [savedTheme, savedLang, savedFontSize, savedFontFamily] = await Promise.all([
+          AsyncStorage.getItem(THEME_KEY),
+          AsyncStorage.getItem(LANG_KEY),
+          AsyncStorage.getItem(FONT_SIZE_KEY),
+          AsyncStorage.getItem(FONT_FAMILY_KEY),
+        ]);
+        if (savedTheme && savedTheme in themes) {
+          setBaseTheme(themes[savedTheme as ThemeName]);
+        }
+        if (savedLang && savedLang in dictionaries) {
+          setLangState(savedLang as LangCode);
+        }
+        if (savedFontSize && (FONT_SIZES as string[]).includes(savedFontSize)) {
+          setFontSizeState(savedFontSize as FontSize);
+        }
+        if (savedFontFamily && (FONT_FAMILIES as string[]).includes(savedFontFamily)) {
+          setFontFamilyState(savedFontFamily as FontFamily);
+        }
+      } catch (err) {
+        // Defaults are always usable; a storage failure must not keep the
+        // splash screen up forever.
+        console.warn('[Canto] Could not load preferences:', err instanceof Error ? err.name : err);
+      } finally {
+        setPrefsLoaded(true);
       }
-      if (savedLang && savedLang in dictionaries) {
-        setLangState(savedLang as LangCode);
-      }
-      if (savedFontSize && (FONT_SIZES as string[]).includes(savedFontSize)) {
-        setFontSizeState(savedFontSize as FontSize);
-      }
-      if (savedFontFamily && (FONT_FAMILIES as string[]).includes(savedFontFamily)) {
-        setFontFamilyState(savedFontFamily as FontFamily);
-      }
-      setPrefsLoaded(true);
     };
-    loadPreferences();
+    void loadPreferences();
   }, []);
 
+  // A font that fails to load falls back to the system font; it still
+  // counts as settled so the splash screen hides.
+  const fontsSettled = fontsLoaded || !!fontError;
+
   useEffect(() => {
-    if (fontsLoaded && prefsLoaded) {
-      SplashScreen.hideAsync();
+    if (fontsSettled && prefsLoaded) {
+      void SplashScreen.hideAsync().catch(() => undefined);
     }
-  }, [fontsLoaded, prefsLoaded]);
+  }, [fontsSettled, prefsLoaded]);
+
+  useEffect(() => {
+    applyTextDirection(lang);
+  }, [lang]);
 
   const setThemeName = useCallback((name: ThemeName) => {
     const next = themes[name];
     if (next) {
       setBaseTheme(next);
-      AsyncStorage.setItem(THEME_KEY, name);
+      persistPreference(THEME_KEY, name);
     }
   }, []);
 
   const setLang = useCallback((newLang: LangCode) => {
     setLangState(newLang);
-    AsyncStorage.setItem(LANG_KEY, newLang);
+    persistPreference(LANG_KEY, newLang);
   }, []);
 
   const setFontSize = useCallback((size: FontSize) => {
     setFontSizeState(size);
-    AsyncStorage.setItem(FONT_SIZE_KEY, size);
+    persistPreference(FONT_SIZE_KEY, size);
   }, []);
 
   const setFontFamily = useCallback((family: FontFamily) => {
     setFontFamilyState(family);
-    AsyncStorage.setItem(FONT_FAMILY_KEY, family);
+    persistPreference(FONT_FAMILY_KEY, family);
   }, []);
 
-  if (!fontsLoaded || !prefsLoaded) return null;
+  if (!fontsSettled || !prefsLoaded) return null;
 
   const theme = applyFontPrefs(baseTheme, fontFamily, fontSize);
   const isDark = theme.isDark;
@@ -186,6 +227,7 @@ function AppContent({ theme, isDark }: { theme: CantoTheme; isDark: boolean }) {
           />
         </Stack>
       </View>
+      <StatusBar style={isDark ? 'light' : 'dark'} />
       <PrivacyShield />
       <AutoLockModal />
     </View>

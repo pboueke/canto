@@ -222,62 +222,54 @@ function useDropOnKeyLoss<T>(
   }, [keyIdentity, setLoaded]);
 }
 
+/**
+ * Each call starts a request and returns a check that stays true only while
+ * it is the latest request of a still-mounted hook, so a slow response can
+ * never overwrite a newer one or update an unmounted screen.
+ */
+function useRequestGuard(): () => () => boolean {
+  const versionRef = useRef(0);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  return useCallback(() => {
+    const version = ++versionRef.current;
+    return () => mountedRef.current && version === versionRef.current;
+  }, []);
+}
+
 export function useJournals() {
   const [journals, setJournals] = useState<Journal[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<Error | null>(null);
+  const beginRequest = useRequestGuard();
 
   const load = useCallback(async () => {
+    const isCurrent = beginRequest();
     try {
       setLoading(true);
       const store = await ensureInitialized();
       const result = await store.listJournals();
+      if (!isCurrent()) return;
       setJournals(result);
       setError(null);
     } catch (err) {
+      if (!isCurrent()) return;
       setError(err instanceof Error ? err : new Error(String(err)));
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
-  }, []);
+  }, [beginRequest]);
 
   useEffect(() => {
     load();
   }, [load]);
 
   return { journals, loading, error, refresh: load };
-}
-
-export function useJournal(id: string | undefined, derivedKey?: Uint8Array | null) {
-  const [journal, setJournal] = useState<JournalContent | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<Error | null>(null);
-
-  const load = useCallback(async () => {
-    if (!id) {
-      setJournal(null);
-      setLoading(false);
-      return;
-    }
-
-    try {
-      setLoading(true);
-      const store = await ensureInitialized();
-      const result = await store.getJournal(id, derivedKey ?? undefined);
-      setJournal(result);
-      setError(null);
-    } catch (err) {
-      setError(err instanceof Error ? err : new Error(String(err)));
-    } finally {
-      setLoading(false);
-    }
-  }, [id, derivedKey]);
-
-  useEffect(() => {
-    load();
-  }, [load]);
-
-  return { journal, loading, error, refresh: load };
 }
 
 /** Read-oriented journal views use the encrypted preview catalog, not every page file. */
@@ -374,8 +366,10 @@ export function usePage(
     [keyIdentity],
   );
   useDropOnKeyLoss(keyIdentity, setLoaded);
+  const beginRequest = useRequestGuard();
 
   const load = useCallback(async () => {
+    const isCurrent = beginRequest();
     if (!journalId || !pageId) {
       setPage(null);
       setLoading(false);
@@ -386,14 +380,16 @@ export function usePage(
       setLoading(true);
       const store = await ensureInitialized();
       const result = await store.getPage(journalId, pageId, derivedKey ?? undefined);
+      if (!isCurrent()) return;
       setPage(result);
       setError(null);
     } catch (err) {
+      if (!isCurrent()) return;
       setError(err instanceof Error ? err : new Error(String(err)));
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
-  }, [journalId, pageId, derivedKey, setPage]);
+  }, [journalId, pageId, derivedKey, setPage, beginRequest]);
 
   useEffect(() => {
     load();
