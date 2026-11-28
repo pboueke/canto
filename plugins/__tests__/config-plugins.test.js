@@ -366,3 +366,37 @@ describe('Android recents privacy plugin', () => {
     );
   });
 });
+
+// scripts/build-android-release.sh greps the generated build.gradle before
+// building. Plan 21.3 changed the signing block (credentials read into
+// variables and checked), but the script still grepped the old one-liner, so
+// every release build stopped with "release signing does not read
+// KEYSTORE_PASSWORD from the environment". Every fixed string the script
+// checks in build.gradle must be present in what the plugin generates.
+describe('release build script contract', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const script = fs.readFileSync(
+    path.join(__dirname, '..', '..', 'scripts', 'build-android-release.sh'),
+    'utf8',
+  );
+  const checksOn = (target) =>
+    [...script.matchAll(/grep -Fq (?:-- )?'([^']+)' "\$([A-Z_]+)"/g)]
+      .filter(([, , variable]) => variable === target)
+      .map(([, literal]) => literal);
+
+  it('checks how the release signing reads its credentials', () => {
+    const checks = checksOn('BUILD_GRADLE');
+    expect(checks.some((c) => c.includes('KEYSTORE_PASSWORD'))).toBe(true);
+    expect(checks.some((c) => c.includes('KEY_PASSWORD'))).toBe(true);
+  });
+
+  it('only checks signing strings the plugin actually generates', () => {
+    const generated = applyReleaseSigningConfig(BUILD_GRADLE_FIXTURE);
+    const signingChecks = checksOn('BUILD_GRADLE').filter((c) => /signing|Password|Pwd/.test(c));
+    expect(signingChecks.length).toBeGreaterThan(0);
+    for (const literal of signingChecks) {
+      expect([literal, generated.includes(literal)]).toEqual([literal, true]);
+    }
+  });
+});

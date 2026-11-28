@@ -74,10 +74,16 @@ NODE
 
 grep -Fq 'signingConfig signingConfigs.release' "$BUILD_GRADLE" ||
   fail 'release buildType does not use the release signing config'
-grep -Fq 'storePassword System.getenv("KEYSTORE_PASSWORD")' "$BUILD_GRADLE" ||
+# withReleaseSigningConfig reads each credential into a variable, fails the
+# release task when it is missing, then signs with it.
+grep -Fq 'def keystorePwd = System.getenv("KEYSTORE_PASSWORD")' "$BUILD_GRADLE" ||
   fail 'release signing does not read KEYSTORE_PASSWORD from the environment'
-grep -Fq 'keyPassword System.getenv("KEY_PASSWORD")' "$BUILD_GRADLE" ||
+grep -Fq 'storePassword keystorePwd' "$BUILD_GRADLE" ||
+  fail 'release signing does not use KEYSTORE_PASSWORD as the store password'
+grep -Fq 'def keyPwd = System.getenv("KEY_PASSWORD")' "$BUILD_GRADLE" ||
   fail 'release signing does not read KEY_PASSWORD from the environment'
+grep -Fq 'keyPassword keyPwd' "$BUILD_GRADLE" ||
+  fail 'release signing does not use KEY_PASSWORD as the key password'
 # The narrow Expo Record converter rule passed the isolated R8 probe.
 # Resource shrinking remains a separate change pending Play-installed validation.
 grep -Fq 'android.enableMinifyInReleaseBuilds=true' "$GRADLE_PROPERTIES" ||
