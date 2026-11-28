@@ -22,10 +22,16 @@ export function confirmDestructive(
     if (globalThis.confirm?.(`${title}\n\n${message}`)) void onConfirm();
     return;
   }
-  Alert.alert(title, message, [
-    { text: labels.cancel, style: 'cancel' },
-    { text: labels.confirm, style: 'destructive', onPress: onConfirm },
-  ]);
+  // cancelable: Android Back (or a tap outside) dismisses as Cancel.
+  Alert.alert(
+    title,
+    message,
+    [
+      { text: labels.cancel, style: 'cancel' },
+      { text: labels.confirm, style: 'destructive', onPress: onConfirm },
+    ],
+    { cancelable: true },
+  );
 }
 
 /** Ask the user to pick between two outcomes; exactly one callback runs. */

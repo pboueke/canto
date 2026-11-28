@@ -26,11 +26,30 @@ describe('dialogs', () => {
     setOS('android');
     const onConfirm = jest.fn();
     confirmDestructive('Delete page?', 'Gone for good.', labels, onConfirm);
-    expect(alertSpy).toHaveBeenCalledWith('Delete page?', 'Gone for good.', [
-      { text: 'Cancel', style: 'cancel' },
-      { text: 'Delete', style: 'destructive', onPress: onConfirm },
-    ]);
+    expect(alertSpy).toHaveBeenCalledWith(
+      'Delete page?',
+      'Gone for good.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Delete', style: 'destructive', onPress: onConfirm },
+      ],
+      { cancelable: true },
+    );
     expect(onConfirm).not.toHaveBeenCalled();
+  });
+
+  // Plan 21.7 item 3: Android Back ignored delete confirmations because the
+  // Alert was not cancelable. Back must dismiss as Cancel, never as Confirm.
+  it('lets Android Back dismiss a destructive confirmation without confirming', () => {
+    setOS('android');
+    const onConfirm = jest.fn();
+    confirmDestructive('Delete page?', 'Gone for good.', labels, onConfirm);
+    const [, , buttons, options] = alertSpy.mock.calls[0];
+    expect(options).toEqual(expect.objectContaining({ cancelable: true }));
+    // Dismissing (Back or tapping outside) runs onDismiss if any, never the destructive action.
+    options.onDismiss?.();
+    expect(onConfirm).not.toHaveBeenCalled();
+    expect(buttons.find((b: { style?: string }) => b.style === 'cancel').onPress).toBeUndefined();
   });
 
   // react-native-web's Alert.alert is a no-op: without this, web confirmations
