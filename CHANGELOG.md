@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.21.5 - UI reliability, contrast, translations and accessibility
+
+- **fix: editor follows the journal key** — an open page unlocks when its key arrives late and follows a password change; photos and files picked at the same time are all kept.
+- **fix: readable text on coloured buttons** — text and icons on accent colours pick a contrasting colour in every theme, including dark ones.
+- **fix: Android Back closes dialogs**, and the web image viewer works with buttons and the keyboard.
+- **fix: translations and right-to-left** — dates follow the app language, Arabic lays out right-to-left, and remaining English labels are translated.
+- **fix: accessibility** — icon-only buttons have spoken labels and roles.
+
 ## v0.21.4 - Google Drive sync reliability
 
 - **fix: deletes and edits across devices** — the newer change wins; an older delete no longer removes a newer edit, and the other way round.
