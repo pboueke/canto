@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.21.1 - Critical audit fixes
+
+- **fix: deleting a password-protected journal needs its password** — the password is checked against the journal's records before anything is deleted; a wrong password no longer deletes the journal.
+- **fix: changing or removing a password no longer breaks journals with deleted pages** — every stored page, including deleted ones, and the page list are re-encrypted with the new key in one step.
+- **fix: removing a password starts a fresh key** — the synced copy can no longer be corrupted, and another device can no longer bring back the old password.
+- **fix: backups can't reach files outside their journal** — attachment paths in an imported backup are checked before anything is written or read.
+- **fix: no data written with an empty key** — a key stays intact while a sync, password change or export is still using it.
+- **fix: older encrypted attachments download again** in sync and cloud import instead of failing.
+- **fix: confirm the new password** — changing a password now requires typing it twice.
+- test: end-to-end coverage for journal deletion, re-encryption, salt rotation, import containment and key lifetime.
+
 ## v0.21.0 - Lock-screen privacy and device-key integrity
 
 - **fix: Android device-key rotation lost journal access** — on Android, rotating the device key re-encrypted only the journal index, then deleted the old key every journal record still needed, leaving all journals unreadable. Rotation now covers every journal record and refuses to commit unless every journal was staged. This affected rotations in 0.19.2–0.20.2.
