@@ -3,7 +3,7 @@
  * Plan 21.5 (Batch 5) — Dark-theme contrast across all 10 themes.
  *
  * Covers E2E-5.5 (M12): every text/icon drawn on an accent background
- * (`primary`, `accent`, `buttonSubmit`, `deleteAction`) reaches WCAG contrast
+ * (`primary`, `accent`, `buttonSubmit`, `deleteAction`, `tag.add`) reaches WCAG contrast
  * (4.5:1 text, 3:1 icons) in every theme.
  */
 import React from 'react';
@@ -53,6 +53,7 @@ import { JournalIntegrityPanel } from '@/components/journal/JournalIntegrityPane
 import { FilterModal } from '@/components/journal/FilterModal';
 import { FilterBar } from '@/components/journal/FilterBar';
 import { FileRow } from '@/components/page/FileRow';
+import { TagEditor } from '@/components/page/TagEditor';
 import Onboarding from '../../../app/onboarding';
 
 function toRgb(color: string): [number, number, number] | null {
@@ -94,6 +95,7 @@ function accentFailures(root: any, theme: CantoTheme): Failure[] {
       theme.colors.accent,
       theme.colors.buttonSubmit,
       theme.colors.deleteAction,
+      theme.colors.tag.add,
     ].map((c) => toRgb(c)!.join(',')),
   );
   const failures: Failure[] = [];
@@ -206,6 +208,10 @@ const screens: [string, () => React.ReactElement][] = [
     ),
   ],
   ['Onboarding', () => <Onboarding />],
+  [
+    'TagEditor',
+    () => <TagEditor tags={['tag-a']} allJournalTags={['tag-a']} editable onChange={jest.fn()} />,
+  ],
 ];
 
 describe('Plan 21.5 Batch 5 — accent contrast (M12)', () => {
