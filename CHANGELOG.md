@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.21.6 - Web security headers, CI and maintenance
+
+- **security: enforced Content Security Policy on web**, with stricter security headers.
+- **chore: dependency cleanup** — test-only packages removed from the app and runtime advisories reduced.
+- **ci: hardened workflows** — the pull-request reviewer runs a pinned version and never passes PR text through the shell; new dependency-audit and web-export jobs.
+- docs: setup, contributing and export documentation brought up to date.
+
 ## v0.21.5 - UI reliability, contrast, translations and accessibility
 
 - **fix: editor follows the journal key** — an open page unlocks when its key arrives late and follows a password change; photos and files picked at the same time are all kept.
