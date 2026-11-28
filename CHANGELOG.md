@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.21.4 - Google Drive sync reliability
+
+- **fix: deletes and edits across devices** — the newer change wins; an older delete no longer removes a newer edit, and the other way round.
+- **fix: a password changed on another device is detected** — sync stops and explains how to recover instead of re-encrypting the cloud copy.
+- **fix: edits made during a sync are kept** — a page saved while a sync runs is no longer overwritten by the downloaded copy.
+- **fix: sign-in refresh and sign-out** — expired Google tokens are replaced on Android and web, and signing out stops running syncs.
+- **fix: sync failures are shown** instead of being reported as success, with clearer retry and cancel behaviour.
+
 ## v0.21.3 - Storage, backup and archive hardening
 
 - **fix: exports leave nothing behind** — the exported file is removed from the app's cache after sharing or cancelling, and old leftovers are cleaned up.
