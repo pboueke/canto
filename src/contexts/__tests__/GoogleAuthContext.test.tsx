@@ -281,6 +281,7 @@ describe('GoogleAuthContext default (no provider)', () => {
     expect(token).toBeNull();
     await result.current.signIn();
     await result.current.signOut();
+    expect(await result.current.refreshAccessToken()).toBeNull();
     result.current.setRetentionDays(30);
   });
 });

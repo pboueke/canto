@@ -628,6 +628,7 @@ describe('GoogleAuthContext.web — default context (no provider)', () => {
 
     await result.current.signIn();
     await result.current.signOut();
+    expect(await result.current.refreshAccessToken()).toBeNull();
     result.current.setRetentionDays(30);
   });
 });
@@ -671,6 +672,11 @@ describe('GoogleAuthContext.web sign-in outcome', () => {
         .mockResolvedValue({ type: 'error', error: null, params: { error: 'invalid_client' } }),
     );
     expect(outcome).toEqual({ status: 'error', code: 'invalid_client' });
+  });
+
+  it('reports an error result with neither an error object nor params as unknown', async () => {
+    const outcome = await signInWith(jest.fn().mockResolvedValue({ type: 'error', error: null }));
+    expect(outcome).toEqual({ status: 'error', code: 'unknown' });
   });
 
   it('reports a thrown prompt (blocked popup) as an error', async () => {
