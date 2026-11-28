@@ -284,9 +284,10 @@ export function FilterBar({
           value={filter.dateStart ? new Date(filter.dateStart) : new Date()}
           mode="date"
           display="calendar"
-          onChange={(_e: unknown, date?: Date) => {
+          onChange={(event: { type?: string }, date?: Date) => {
             setShowDateStart(false);
-            if (date) onSetDateStart(date.toISOString());
+            // Android reports Back/cancel as 'dismissed' with the current value.
+            if (event?.type === 'set' && date) onSetDateStart(date.toISOString());
           }}
         />
       )}
@@ -296,9 +297,10 @@ export function FilterBar({
           value={filter.dateEnd ? new Date(filter.dateEnd) : new Date()}
           mode="date"
           display="calendar"
-          onChange={(_e: unknown, date?: Date) => {
+          onChange={(event: { type?: string }, date?: Date) => {
             setShowDateEnd(false);
-            if (date) onSetDateEnd(date.toISOString());
+            // Android reports Back/cancel as 'dismissed' with the current value.
+            if (event?.type === 'set' && date) onSetDateEnd(date.toISOString());
           }}
         />
       )}

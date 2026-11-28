@@ -37,9 +37,11 @@ export function PageHeader({
 
   const currentDate = dateValue ?? new Date();
 
-  const handleDateChange = (_event: DateTimePickerEvent, selectedDate?: Date) => {
+  // Android reports Back/cancel as 'dismissed' with the current value, which
+  // must not change the page date (or mark the page as changed).
+  const handleDateChange = (event: DateTimePickerEvent, selectedDate?: Date) => {
     setShowDatePicker(Platform.OS === 'ios');
-    if (selectedDate && onDateChange) {
+    if (event?.type === 'set' && selectedDate && onDateChange) {
       const merged = new Date(currentDate);
       merged.setFullYear(
         selectedDate.getFullYear(),
@@ -50,9 +52,9 @@ export function PageHeader({
     }
   };
 
-  const handleTimeChange = (_event: DateTimePickerEvent, selectedDate?: Date) => {
+  const handleTimeChange = (event: DateTimePickerEvent, selectedDate?: Date) => {
     setShowTimePicker(Platform.OS === 'ios');
-    if (selectedDate && onDateChange) {
+    if (event?.type === 'set' && selectedDate && onDateChange) {
       const merged = new Date(currentDate);
       merged.setHours(selectedDate.getHours(), selectedDate.getMinutes());
       onDateChange(merged);
