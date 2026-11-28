@@ -78,6 +78,8 @@ export function SecuritySettingsModal({ visible, onClose }: SecuritySettingsModa
   const [autoLock, setAutoLock] = useState(DEFAULT_AUTO_LOCK);
   const [blockScreenshots, setBlockScreenshotsState] = useState(false);
   const [rotating, setRotating] = useState(false);
+  // Bumped to recreate the Android dialog window; see handleBlockScreenshotsChange.
+  const [dialogGeneration, setDialogGeneration] = useState(0);
 
   useEffect(() => {
     if (visible) {
@@ -94,6 +96,11 @@ export function SecuritySettingsModal({ visible, onClose }: SecuritySettingsModa
   async function handleBlockScreenshotsChange(value: boolean) {
     setBlockScreenshotsState(value);
     await setBlockScreenshots(value);
+    // An Android Modal is its own window and copies the activity's FLAG_SECURE
+    // only when its dialog is created, so this open dialog would keep the old
+    // policy. Recreate it now that the activity flag has changed. (iOS's
+    // capture policy is app-wide; web has no toggle.)
+    if (Platform.OS === 'android') setDialogGeneration((n) => n + 1);
   }
 
   async function handleRotateKey() {
@@ -121,7 +128,13 @@ export function SecuritySettingsModal({ visible, onClose }: SecuritySettingsModa
   }
 
   return (
-    <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
+    <Modal
+      key={dialogGeneration}
+      visible={visible}
+      transparent
+      animationType="fade"
+      onRequestClose={onClose}
+    >
       <View style={styles.overlay}>
         <View
           style={[
