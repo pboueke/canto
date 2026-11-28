@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.21.2 - Security, key lifecycle and privacy hardening
+
+- **fix: unlock attempts are limited per journal** — failures add up across lockouts (30 s after 6 wrong passwords, 5 min after 11, 30 min after 16) and survive a restart.
+- **fix: safer device key** — an invalid or missing device key is reported instead of being silently replaced, and rotation refuses to start in that state.
+- **fix: auto-lock is on time** — the lock fires at the exact deadline, Back can't reveal content behind it, and on web typing and clicks count as activity.
+- **fix: biometric unlock on direct links** — opening a journal or page from a link asks for biometrics like the home screen does.
+- **fix: debug tools are off in release builds**, and debug traces are cleared.
+- **fix: safer links in pages** — only web and email links open; `javascript:` and other schemes are blocked.
+- **fix: privacy cover over dialogs** — the lock and privacy screens also hide open dialogs, and Android keeps Canto's content out of the recent apps screen.
+- **fix: keys are wiped from memory after use**, with stricter checks in the encryption code.
+
 ## v0.21.1 - Critical audit fixes
 
 - **fix: deleting a password-protected journal needs its password** — the password is checked against the journal's records before anything is deleted; a wrong password no longer deletes the journal.
