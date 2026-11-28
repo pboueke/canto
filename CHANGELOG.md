@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.21.3 - Storage, backup and archive hardening
+
+- **fix: exports leave nothing behind** — the exported file is removed from the app's cache after sharing or cancelling, and old leftovers are cleaned up.
+- **fix: malformed or oversized backups are rejected** — imports check entry names, counts and sizes before unpacking.
+- **fix: web tabs don't overwrite each other** — changes, imports and key rotation are coordinated across open tabs.
+- **fix: Android imports keep password protection** for journals that had a password.
+- **fix: stricter checks on stored journals and pages**, and more robust handling of the native backup archive.
+
 ## v0.21.2 - Security, key lifecycle and privacy hardening
 
 - **fix: unlock attempts are limited per journal** — failures add up across lockouts (30 s after 6 wrong passwords, 5 min after 11, 30 min after 16) and survive a restart.
