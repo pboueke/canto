@@ -28,6 +28,7 @@ import { deriveKey, DEFAULT_KDF_ITERATIONS, journalKdfIterations } from '@/lib/e
 import { createUnlockRateLimiter } from '@/lib/encryption/ratelimit';
 import { base64ToUint8, releaseAndZeroAesKey } from '@/lib/encryption/utils';
 import { useJournalKeys } from '@/contexts/JournalKeyContext';
+import { useDismissOnBack } from '@/hooks/useDismissOnBack';
 import { useSyncManager } from '@/contexts/SyncManagerContext';
 import { IconPicker } from '@/components/common/IconPicker';
 import { ThemePickerModal } from '@/components/home/ThemePickerModal';
@@ -92,6 +93,19 @@ export function JournalSettings({
   useEffect(() => {
     isBiometricAvailable().then(setBiometricSupported);
   }, []);
+
+  // Settings replaces the journal screen rather than opening as a Modal, so
+  // Android Back (Escape on web) would otherwise leave the whole journal. While
+  // a dialog is open on top, it handles Back/Escape itself.
+  const dialogOpen =
+    showDeleteModal ||
+    showRecoverModal ||
+    showPasswordModal ||
+    showIconPicker ||
+    showThemePicker ||
+    passwordProgress !== null ||
+    passwordResult !== null;
+  useDismissOnBack(!dialogOpen, onClose);
 
   const createdDate = new Date(journal.date).toLocaleDateString(localeFor(lang));
 

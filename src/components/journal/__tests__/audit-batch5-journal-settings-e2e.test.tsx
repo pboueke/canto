@@ -178,3 +178,36 @@ describe('Plan 21.5 Batch 5 — JournalSettings', () => {
     expect(screen.getByText('Rosé Pine')).toBeTruthy();
   });
 });
+
+// Plan 21.7 item 2: Android Back while Journal Settings is open closed the
+// whole journal, because Settings replaces the journal screen and Back fell
+// through to the router.
+describe('Plan 21.7 — Back in Journal Settings', () => {
+  const { BackHandler } = require('react-native');
+  afterEach(() => jest.restoreAllMocks());
+
+  it('Back closes Settings only (and is consumed) while no dialog is open', async () => {
+    const listeners: (() => boolean | null | undefined)[] = [];
+    jest.spyOn(BackHandler, 'addEventListener').mockImplementation((...args: unknown[]) => {
+      const fn = args[1] as () => boolean;
+      listeners.push(fn);
+      return { remove: () => listeners.splice(listeners.indexOf(fn), 1) };
+    });
+    const onClose = jest.fn();
+    const screen = renderSettings(onClose);
+    await act(async () => {});
+    expect(listeners.length).toBeGreaterThan(0);
+    let handled: boolean | null | undefined;
+    act(() => {
+      handled = listeners[listeners.length - 1]();
+    });
+    expect(handled).toBe(true);
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    // With a dialog open, Settings stops listening so the dialog handles Back.
+    fireEvent.press(screen.getByText(t.journalSettings.deleteJournal));
+    await act(async () => {});
+    expect(listeners.length).toBe(0);
+    screen.unmount();
+  });
+});
