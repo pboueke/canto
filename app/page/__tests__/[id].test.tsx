@@ -30,6 +30,7 @@ const mockCanGenerateThumbnail = jest.fn(() => false);
 const mockGetAutoLockTimeout = jest.fn(async () => 0);
 let mockPage: Page = p1;
 let mockPageError: Error | null = null;
+let mockOverviewState: { overview: unknown; loading: boolean } = { overview: null, loading: false };
 const mockNavigationListeners: Record<string, (event: unknown) => void> = {};
 
 jest.mock('@expo/vector-icons', () => ({ Feather: () => null }));
@@ -93,7 +94,7 @@ jest.mock('@/hooks/useStorage', () => ({
     loading: false,
     error: mockPageError,
   }),
-  useJournalOverview: () => ({ overview: null }),
+  useJournalOverview: () => mockOverviewState,
   saveDraft: (...args: unknown[]) => (mockSaveDraft as (...a: unknown[]) => unknown)(...args),
   getDraft: (...args: unknown[]) => (mockGetDraft as (...a: unknown[]) => unknown)(...args),
   deleteDraft: (...args: unknown[]) => (mockDeleteDraft as (...a: unknown[]) => unknown)(...args),
@@ -734,5 +735,41 @@ describe('page editor on web', () => {
     expect((remove.mock.calls as unknown[][]).some((call) => call[1] === listener)).toBe(true);
     delete target.addEventListener;
     delete target.removeEventListener;
+  });
+});
+
+describe('page route biometric gate (0.21.9)', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockPage = p1;
+    mockPageError = null;
+    mockGetDraft.mockResolvedValue(null);
+  });
+  afterEach(() => {
+    mockOverviewState = { overview: null, loading: false };
+  });
+
+  it('shows no page content while the journal details that decide the gate are loading', async () => {
+    mockOverviewState = { overview: null, loading: true };
+    const utils = render(
+      <JournalKeyProvider>
+        <EditorWithKey />
+      </JournalKeyProvider>,
+    );
+    await act(async () => {});
+    expect(utils.queryByTestId('page-content-text')).toBeNull();
+    expect(utils.queryByText('Page p1 content')).toBeNull();
+    expect(utils.getByTestId('journal-locked')).toBeTruthy();
+
+    mockOverviewState = {
+      overview: { metadata: { biometric: false, secure: false } },
+      loading: false,
+    };
+    utils.rerender(
+      <JournalKeyProvider>
+        <EditorWithKey />
+      </JournalKeyProvider>,
+    );
+    await waitFor(() => expect(utils.getByTestId('page-content-text')).toBeTruthy());
   });
 });

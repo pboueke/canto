@@ -129,12 +129,19 @@ function PageEditor() {
   // the write, which a value captured at render cannot see.
   const leaseIsLive = useCallback(() => !!lease && isLeaseValid(lease), [lease, isLeaseValid]);
   const { page, loading, error: pageError } = usePage(journalId, id, derivedKey);
-  const { overview: journalOverview } = useJournalOverview(journalId, derivedKey);
+  const { overview: journalOverview, loading: overviewLoading } = useJournalOverview(
+    journalId,
+    derivedKey,
+  );
   const { biometricPending } = useBiometricGate({
     journalId,
     biometric: journalOverview?.metadata?.biometric,
     secure: journalOverview?.metadata?.secure,
   });
+  // The gate learns whether this journal needs biometrics from the overview,
+  // which loads independently of the page. Until it has loaded, a cold deep
+  // link must not show the page, or its content could flash before the prompt.
+  const gateUndecided = Platform.OS !== 'web' && !!journalId && overviewLoading;
   const { save } = useSavePage(journalId, derivedKey);
   const { deletePage } = useDeletePage(journalId, derivedKey);
   const { tags: journalTags } = useJournalTags(journalId, derivedKey);
@@ -745,7 +752,13 @@ function PageEditor() {
 
   // No key in memory (web reload, deep link) and the page does not open:
   // the journal is locked, not empty.
-  if ((revoked && locked) || locking || biometricPending || (!derivedKey && !!pageError)) {
+  if (
+    (revoked && locked) ||
+    locking ||
+    biometricPending ||
+    gateUndecided ||
+    (!derivedKey && !!pageError)
+  ) {
     return (
       <ThemeContext.Provider value={themeContextValue}>
         <LockedPlaceholder />
