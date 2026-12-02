@@ -359,11 +359,18 @@ export function JournalKeyProvider({ children }: { children: ReactNode }) {
         }
         clearAll();
       } finally {
-        lockInFlightRef.current = null;
         updateOverlay({ locking: false });
       }
     })();
+    // Clear the in-flight marker only after it has been set. With no pre-lock
+    // handlers the body above runs to completion synchronously, so clearing it
+    // inside `finally` happened before this assignment and left a settled
+    // promise behind that made every later lock a no-op.
     lockInFlightRef.current = run;
+    const release = () => {
+      if (lockInFlightRef.current === run) lockInFlightRef.current = null;
+    };
+    run.then(release, release);
     return run;
   }, [clearAll, updateOverlay]);
 

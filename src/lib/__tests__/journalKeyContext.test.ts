@@ -291,6 +291,26 @@ describe('JournalKeyContext — AppState auto-lock', () => {
     expect(mockPurgeAttachmentDisplayCache).not.toHaveBeenCalled();
   });
 
+  it('auto-locks every time, not just the first, when no editor flush is registered', async () => {
+    mockGetAutoLockTimeout.mockResolvedValue(1);
+    const { result } = renderHook(() => useJournalKeys(), { wrapper });
+    for (const id of ['first-lock', 'second-lock', 'third-lock']) {
+      act(() => result.current.setKey(id, new Uint8Array(32).fill(0xaa)));
+      await act(async () => {
+        appStateHandler!('background');
+      });
+      jest.advanceTimersByTime(10);
+      await act(async () => {
+        appStateHandler!('active');
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect([id, result.current.getKey(id) ?? null]).toEqual([id, null]);
+      expect(result.current.getOverlayState().locked).toBe(true);
+      act(() => result.current.dismissLockScreen());
+    }
+  });
+
   it('clears keys when returning from background after timeout', async () => {
     // Auto-lock after 1ms for testing
     mockGetAutoLockTimeout.mockResolvedValue(1);
