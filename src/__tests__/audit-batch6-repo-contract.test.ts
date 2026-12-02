@@ -59,6 +59,10 @@ describe('Plan 21.6 Batch 6 — repository contracts', () => {
       }
     }
     for (const origin of used) expect(directive('connect-src')).toContain(origin);
+    // 0.21.9: web backup import reads the picked zip with fetch() on the
+    // blob: URL expo-document-picker returns. Chrome refuses that under
+    // connect-src 'self', which broke import once the CSP was enforced.
+    expect(directive('connect-src').split(/\s+/)).toContain('blob:');
   });
 
   it('E2E-6.2 (M14): fresh clones are set up and dependencies are classified correctly', () => {
