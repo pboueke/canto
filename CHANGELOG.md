@@ -1,20 +1,14 @@
 # Changelog
 
-## v0.21.10 - Biometric check on page links
-
-- **fix: opening a page from a direct link waits for the biometric check** — on a biometric journal without a password, the page could show for a moment before the fingerprint or face prompt.
-
-## v0.21.9 - Web backup import
-
-- **fix: importing a backup works on web again** — the stricter web security policy from 0.21.6 blocked the browser from reading the picked backup file.
-- docs: corrected the note on password key strength for older journals.
-
-## v0.21.8 - Auto-lock, unlock limit and sync fixes
+## v0.21.8 - Auto-lock, unlock limit, sync and web import fixes
 
 - **fix: auto-lock works every time** — after the first auto-lock, later ones did nothing and left the journal key in memory.
 - **fix: no permanent lockout after many wrong passwords** — after 16 failed attempts the journal refused every later attempt, even with the correct password. It now allows one attempt every 30 minutes.
 - **fix: sync no longer fails on attachments from an old app install** — such attachments are skipped with a warning, as before 0.21.1.
+- **fix: importing a backup works on web again** — the stricter web security policy from 0.21.6 blocked the browser from reading the picked backup file.
+- **fix: opening a page from a direct link waits for the biometric check** — on a biometric journal without a password, the page could show for a moment before the fingerprint or face prompt.
 - **security: patched `cross-spawn`** (GHSA-ghv9-86vm-4v8m).
+- docs: corrected the note on password key strength for older journals.
 
 ## v0.21.7 - Fixes from device testing
 
