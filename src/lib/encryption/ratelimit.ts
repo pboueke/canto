@@ -5,6 +5,8 @@ const STORAGE_KEY_PREFIX = 'canto_unlock_rate_limit';
 interface RateLimitState {
   attempts: number;
   lockedUntil: number;
+  /** When the previous attempt was counted (0 if unknown). */
+  lastAttemptAt: number;
 }
 
 /**
@@ -16,13 +18,17 @@ interface RateLimitState {
  * - Attempt 11: 5m lockout
  * - Attempts 12..15: allowed
  * - Attempt 16: 30m lockout
- * - From then on, one attempt is allowed after each 30m lockout expires, and
- *   the next failure locks for another 30m (17 allowed, 18 locked, 19
- *   allowed, ...). Locking every attempt from 16 on would refuse even the
- *   correct password forever, because `attempt()` runs before verification.
+ * - Attempt >= 17: allowed if the previous attempt was at least 30m ago,
+ *   otherwise another 30m lockout. That is one guess per 30 minutes, however
+ *   long the user waited. Locking every attempt from 16 on would refuse even
+ *   the correct password forever, because `attempt()` runs before
+ *   verification.
  */
-function getLockoutDuration(attempts: number): number {
-  if (attempts >= 16 && (attempts - 16) % 2 === 0) return 30 * 60_000; // 30 minutes
+const SLOW_TIER_MS = 30 * 60_000;
+
+function getLockoutDuration(attempts: number, sinceLastAttempt: number): number {
+  if (attempts === 16) return SLOW_TIER_MS;
+  if (attempts > 16) return sinceLastAttempt >= SLOW_TIER_MS ? 0 : SLOW_TIER_MS;
   if (attempts === 11) return 5 * 60_000; // 5 minutes
   if (attempts === 6) return 30_000; // 30 seconds
   return 0;
@@ -43,7 +49,7 @@ function storageKeyFor(scope?: string): string {
 
 async function loadState(key: string): Promise<RateLimitState> {
   const raw = await AsyncStorage.getItem(key);
-  if (!raw) return { attempts: 0, lockedUntil: 0 };
+  if (!raw) return { attempts: 0, lockedUntil: 0, lastAttemptAt: 0 };
   try {
     const parsed = JSON.parse(raw) as Partial<RateLimitState>;
     const attempts =
@@ -56,9 +62,13 @@ async function loadState(key: string): Promise<RateLimitState> {
       typeof parsed.lockedUntil === 'number' && Number.isFinite(parsed.lockedUntil)
         ? parsed.lockedUntil
         : 0;
-    return { attempts, lockedUntil };
+    const lastAttemptAt =
+      typeof parsed.lastAttemptAt === 'number' && Number.isFinite(parsed.lastAttemptAt)
+        ? parsed.lastAttemptAt
+        : 0;
+    return { attempts, lockedUntil, lastAttemptAt };
   } catch {
-    return { attempts: 0, lockedUntil: 0 };
+    return { attempts: 0, lockedUntil: 0, lastAttemptAt: 0 };
   }
 }
 
@@ -94,7 +104,8 @@ export function createUnlockRateLimiter(scope?: string): UnlockRateLimiter {
         }
 
         state.attempts++;
-        const lockout = getLockoutDuration(state.attempts);
+        const lockout = getLockoutDuration(state.attempts, now - state.lastAttemptAt);
+        state.lastAttemptAt = now;
         if (lockout > 0) {
           state.lockedUntil = now + lockout;
           await saveState(storageKey, state);

@@ -119,6 +119,27 @@ describe('Rate limiter — escalating lockout', () => {
     }
   });
 
+  it('past 16 failures, a guess after a long wait is checked, not refused', async () => {
+    let now = 1_700_000_000_000;
+    const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      const limiter = createUnlockRateLimiter('long-wait');
+      for (let i = 0; i < 16; i++) {
+        await limiter.attempt();
+        now += 31 * 60_000;
+      }
+      // Attempt 17 is allowed and fails; the user comes back a day later.
+      expect(await limiter.attempt()).toBe(true);
+      now += 24 * 60 * 60_000;
+      expect(await limiter.attempt()).toBe(true);
+      // A quick retry right after that is still throttled.
+      expect(await limiter.attempt()).toBe(false);
+      expect(await limiter.lockoutRemaining()).toBe(30 * 60_000);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
   it('state persists across limiter instances', async () => {
     const limiter1 = createUnlockRateLimiter();
     for (let i = 0; i < 4; i++) await limiter1.attempt();
