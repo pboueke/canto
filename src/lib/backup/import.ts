@@ -3,12 +3,19 @@ import { File } from 'expo-file-system';
 import { base64ByteLength, chunkedContentForByteLength } from '@/lib/storage/attachment-content';
 import {
   assertEncryptedAttachmentCanBeRead,
+  assertJsonEntrySize,
+  validateZipArchiveBounds,
   zipAttachmentByteLength,
   zipAttachmentChunks,
 } from '@/lib/backup/zip-attachment-stream';
-import { generateImportThumbnail } from '@/lib/backup/import-thumbnail';
+import { generateImportThumbnail, IMPORT_THUMBNAIL_MAX_BYTES } from '@/lib/backup/import-thumbnail';
 import type { JournalContent, JournalSettings, Page, Attachment } from 'canto-data';
-import { DEFAULT_JOURNAL_SETTINGS } from 'canto-data';
+import {
+  DEFAULT_JOURNAL_SETTINGS,
+  validateJournal,
+  validateJournalSettings,
+  validatePage,
+} from 'canto-data';
 import { getLocalStore } from '@/hooks/useStorage';
 import {
   aesGcmDecryptBytes,
@@ -19,7 +26,6 @@ import {
 } from '@/lib/encryption/utils';
 import { deriveKey, LEGACY_KDF_ITERATIONS } from '@/lib/encryption/password';
 import { parseManifest } from 'canto-data/format';
-import { validateJournal, validateJournalSettings } from 'canto-data';
 import { SCHEMA_VERSION } from 'canto-data/version';
 import { safeJsonParse } from '@/lib/utils/json';
 import {
@@ -59,11 +65,13 @@ export async function inspectBackup(zipUri: string): Promise<ImportInfo> {
   const file = new File(zipUri);
   const raw = await file.bytes();
   const zip = await JSZip.loadAsync(raw);
+  validateZipArchiveBounds(zip);
 
   const manifestFile = zip.file('manifest.json');
   if (!manifestFile) {
     throw new Error('Invalid backup: missing manifest.json');
   }
+  assertJsonEntrySize(manifestFile);
 
   const manifest = parseManifest(await manifestFile.async('string'));
 
@@ -112,10 +120,12 @@ export async function importJournal(
   const file = new File(zipUri);
   const raw = await file.bytes();
   const zip = await JSZip.loadAsync(raw);
+  validateZipArchiveBounds(zip);
 
   // --- Read manifest ---
   const manifestFile = zip.file('manifest.json');
   if (!manifestFile) throw new Error('Invalid backup: missing manifest.json');
+  assertJsonEntrySize(manifestFile);
   const manifest = parseManifest(await manifestFile.async('string'));
 
   const isEncrypted = manifest.encrypted;
@@ -132,6 +142,7 @@ export async function importJournal(
   // Read a ZIP entry, decrypting if this is an encrypted backup.
   // Encrypted entries are stored as raw binary (Uint8Array); plaintext as UTF-8 strings.
   async function readEntry(entry: JSZip.JSZipObject, label: string): Promise<string> {
+    assertJsonEntrySize(entry);
     if (isEncrypted && derivedKey) {
       try {
         return await aesGcmDecryptBytes(await entry.async('uint8array'), derivedKey);
@@ -189,15 +200,21 @@ export async function importJournal(
 
     for (const pf of pageFiles) {
       throwIfImportAborted(signal);
-      const pageData = safeJsonParse<Page>(
+      const rawPage = safeJsonParse<unknown>(
         await readEntry(pf, `page ${pf.name}`),
         `page:${pf.name}`,
       );
+      const pageData = validatePage(rawPage);
+      const sanitizedThumbnail =
+        pageData.thumbnail && base64ByteLength(pageData.thumbnail) <= IMPORT_THUMBNAIL_MAX_BYTES
+          ? pageData.thumbnail
+          : undefined;
       const newPageId = generateUUID();
       pageIdMap.set(pageData.id, newPageId);
 
       pages.push({
         ...pageData,
+        thumbnail: sanitizedThumbnail,
         id: newPageId,
       });
 
@@ -341,13 +358,27 @@ export async function importJournal(
     }
 
     // --- Update attachment references in pages ---
+    // Never preserve untrusted archive-supplied path or chunk descriptors for
+    // attachments that were not actually materialized from this archive.
     const finalPages = pages.map((page) => ({
       ...page,
       images: page.images.map((att) => {
-        return importedAttachments.get(`${page.id}:${att.path}`) ?? att;
+        return (
+          importedAttachments.get(`${page.id}:${att.path}`) ?? {
+            ...att,
+            path: '',
+            content: undefined,
+          }
+        );
       }),
       files: page.files.map((att) => {
-        return importedAttachments.get(`${page.id}:${att.path}`) ?? att;
+        return (
+          importedAttachments.get(`${page.id}:${att.path}`) ?? {
+            ...att,
+            path: '',
+            content: undefined,
+          }
+        );
       }),
     }));
 

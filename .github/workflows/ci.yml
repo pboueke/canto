@@ -112,3 +112,54 @@ jobs:
           name: coverage-report
           path: coverage/
           retention-days: 14
+
+  audit:
+    name: Dependency Audit
+    needs: setup
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            node_modules
+            google-credentials.ts
+          key: deps-${{ github.sha }}
+
+      # Runtime dependencies only. The remaining advisories need an Expo SDK
+      # major upgrade (see SECURITY.md), so fail on critical ones for now.
+      - name: npm audit (runtime)
+        run: npm audit --omit=dev --audit-level=critical
+
+  web-export:
+    name: Web Export
+    needs: setup
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            node_modules
+            google-credentials.ts
+          key: deps-${{ github.sha }}
+
+      - name: Expo web export
+        run: npx expo export --platform web --output-dir dist
+
+      - name: No inline scripts (enforced CSP is script-src 'self')
+        run: |
+          if grep -Eq '<script>|<script [^>]*>[^<]' dist/index.html; then
+            echo "dist/index.html contains an inline script, which the enforced CSP blocks" >&2
+            exit 1
+          fi

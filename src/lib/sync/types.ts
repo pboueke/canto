@@ -74,50 +74,64 @@ export interface RemoteStore {
   buildRemotePath(journalId: string, filename: string): string;
 
   /** List all journals available on the remote. */
-  listRemoteJournals(): Promise<RemoteJournalMeta[]>;
+  listRemoteJournals(signal?: AbortSignal): Promise<RemoteJournalMeta[]>;
 
-  /** Upload encrypted journal metadata + update registry. */
+  /**
+   * Upload encrypted journal metadata + update registry. `null` metadata
+   * updates only the registry entry (the remote meta.json is already current).
+   */
   uploadJournalMeta(
     journalId: string,
-    encryptedMeta: string,
+    encryptedMeta: string | null,
     registry: RegistryInfo,
+    signal?: AbortSignal,
   ): Promise<void>;
 
   /** Download raw (encrypted) journal metadata string from remote. */
-  downloadJournalMeta(journalId: string): Promise<string | null>;
+  downloadJournalMeta(journalId: string, signal?: AbortSignal): Promise<string | null>;
 
   /**
    * Return every metadata candidate, newest first, when a provider permits
    * duplicate names. Cloud import authenticates each candidate before use.
    */
-  downloadJournalMetaCandidates?(journalId: string): Promise<string[]>;
+  downloadJournalMetaCandidates?(journalId: string, signal?: AbortSignal): Promise<string[]>;
 
   /** Upload an encrypted page blob. */
-  uploadPage(journalId: string, pageId: string, encryptedContent: string): Promise<void>;
+  uploadPage(
+    journalId: string,
+    pageId: string,
+    encryptedContent: string,
+    signal?: AbortSignal,
+  ): Promise<void>;
 
   /** Download raw (encrypted) page content from remote. */
-  downloadPage(journalId: string, pageId: string): Promise<string | null>;
+  downloadPage(journalId: string, pageId: string, signal?: AbortSignal): Promise<string | null>;
 
   /** Delete a page on the remote. */
-  deletePage(journalId: string, pageId: string): Promise<void>;
+  deletePage(journalId: string, pageId: string, signal?: AbortSignal): Promise<void>;
 
   /** Upload the sync timestamp index for a journal. */
-  uploadSyncIndex(journalId: string, index: SyncIndex): Promise<void>;
+  uploadSyncIndex(journalId: string, index: SyncIndex, signal?: AbortSignal): Promise<void>;
 
   /** Download the sync timestamp index for a journal. */
-  downloadSyncIndex(journalId: string): Promise<SyncIndex | null>;
+  downloadSyncIndex(journalId: string, signal?: AbortSignal): Promise<SyncIndex | null>;
 
   /** Open one provider-owned index read/write session for a sync invocation. */
   openSyncIndexPublication?(journalId: string, signal?: AbortSignal): Promise<SyncIndexPublication>;
 
   /** Upload an attachment. Returns the remote path/identifier. */
-  uploadAttachment(journalId: string, localPath: string, data: string): Promise<string>;
+  uploadAttachment(
+    journalId: string,
+    localPath: string,
+    data: string,
+    signal?: AbortSignal,
+  ): Promise<string>;
 
   /** Download an attachment from remote. Returns base64 data. */
-  downloadAttachment(remotePath: string): Promise<string | null>;
+  downloadAttachment(remotePath: string, signal?: AbortSignal): Promise<string | null>;
 
   /** Delete an attachment on the remote. */
-  deleteAttachment(remotePath: string): Promise<void>;
+  deleteAttachment(remotePath: string, signal?: AbortSignal): Promise<void>;
 
   /**
    * Resolve exact remote IDs for chunk generations this sync will upload, so
@@ -175,6 +189,7 @@ export interface RemoteStore {
     attachmentId: string,
     generation: string | undefined,
     index: number,
+    signal?: AbortSignal,
   ): Promise<void>;
   /** Remove every old generation for an attachment after its replacement page publishes. */
   deleteAttachmentGenerationsExcept?(
@@ -184,7 +199,7 @@ export interface RemoteStore {
   ): Promise<void>;
 
   /** Delete a journal and all its contents from the remote. */
-  deleteJournal(journalId: string): Promise<void>;
+  deleteJournal(journalId: string, signal?: AbortSignal): Promise<void>;
 }
 
 export interface DownloadFailure {
@@ -220,10 +235,15 @@ export interface SyncResult {
   checkpointed?: boolean;
   /** Native-heavy work has consumed the tab-lifetime renderer allowance. */
   requiresFreshRenderer?: boolean;
+  /**
+   * Digest of the journal metadata both sides agree on after this run. The
+   * caller persists it and passes it back as `previousMetadataDigest`.
+   */
+  metadataDigest?: string;
 }
 
 /** Stable, user-actionable failure classifications exposed by the sync manager. */
-export type SyncErrorCode = 'password-changed-elsewhere';
+export type SyncErrorCode = 'password-changed-elsewhere' | 'journal-locked' | 'download-failed';
 
 /**
  * The user-facing result of one requested sync. Unlike the engine result, this

@@ -1,6 +1,7 @@
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { useTheme } from '@/hooks/useTheme';
+import { getContrastText } from '@/styles/themes';
 
 interface TagProps {
   label: string;
@@ -24,7 +25,7 @@ export function Tag({ label, variant = 'default', onRemove }: TagProps) {
           onPress={onRemove}
           style={[styles.removeButton, { backgroundColor: theme.colors.deleteAction }]}
         >
-          <Feather name="x" size={10} color="#fff" />
+          <Feather name="x" size={10} color={getContrastText(theme.colors.deleteAction)} />
         </Pressable>
       )}
     </View>

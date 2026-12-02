@@ -5,6 +5,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Feather } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTheme } from '@/hooks/useTheme';
+import { getContrastText } from '@/styles/themes';
 import { useI18n } from '@/hooks/useI18n';
 import { Logo } from '@/components/common/Logo';
 
@@ -202,7 +203,17 @@ export default function OnboardingScreen() {
           accessibilityRole="button"
           accessibilityLabel={current.isFinal ? t.onboarding.getStartedButton : t.onboarding.next}
         >
-          <Text style={[styles.buttonText, { fontFamily: theme.fonts.bold }]}>
+          <Text
+            style={[
+              styles.buttonText,
+              {
+                color: getContrastText(
+                  current.isFinal ? theme.colors.accent : theme.colors.primary,
+                ),
+                fontFamily: theme.fonts.bold,
+              },
+            ]}
+          >
             {current.isFinal ? t.onboarding.getStartedButton : t.onboarding.next}
           </Text>
         </Pressable>
@@ -278,7 +289,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   buttonText: {
-    color: '#FFFFFF',
     fontSize: 16,
   },
   dots: {

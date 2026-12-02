@@ -150,6 +150,9 @@ export function useImageQueue(
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      // Queued images must not start decrypting after the screen is gone.
+      for (const entry of queueRef.current) entry.cancelled = true;
+      queueRef.current = [];
       for (const controller of controllersRef.current.values()) controller.abort();
       controllersRef.current.clear();
       for (const lease of leasesRef.current.values()) lease.release();
@@ -158,7 +161,7 @@ export function useImageQueue(
   }, []);
 
   const processNext = useCallback(() => {
-    if (activeCountRef.current >= MAX_CONCURRENT) return;
+    if (!mountedRef.current || activeCountRef.current >= MAX_CONCURRENT) return;
 
     // Skip cancelled/already-handled entries
     let entry: QueueEntry | undefined;

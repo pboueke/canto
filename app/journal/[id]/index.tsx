@@ -5,9 +5,11 @@ import { useLocalSearchParams, router, useFocusEffect } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ThemeContext, useTheme } from '@/hooks/useTheme';
 import { useI18n } from '@/hooks/useI18n';
+import { localeFor } from '@/i18n/locale';
 import { useJournalOverview, useCreatePage, listDrafts } from '@/hooks/useStorage';
 import { useJournalKeys } from '@/contexts/JournalKeyContext';
 import { useKeyLease } from '@/hooks/useKeyLease';
+import { useBiometricGate } from '@/hooks/useBiometricGate';
 import { useFilter } from '@/hooks/useFilter';
 import { JournalHeader } from '@/components/journal/JournalHeader';
 import { PageListItem } from '@/components/journal/PageListItem';
@@ -20,6 +22,7 @@ import { LockedPlaceholder } from '@/components/common/LockedPlaceholder';
 import { JournalIntegrityPanel } from '@/components/journal/JournalIntegrityPanel';
 import { StorageIntegrityError } from '@/lib/storage/integrity';
 import { notify } from '@/lib/dialogs';
+import { getAutoLocation } from '@/lib/auto-location';
 import { useGoogleAuth } from '@/contexts/GoogleAuthContext';
 import { useSyncManager, useSyncState } from '@/contexts/SyncManagerContext';
 import { type ThemeName, themes } from '@/styles/themes';
@@ -36,9 +39,9 @@ export default function JournalScreen() {
   }>();
   const { id } = params;
   const { theme: globalTheme, setThemeName } = useTheme();
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const { fontFamily, fontSize } = useFontPrefs();
-  const { getKey, deriveAndCache, onJournalLocked } = useJournalKeys();
+  const { getKey, deriveAndCache, onAutoLock, onJournalLocked } = useJournalKeys();
   const insets = useSafeAreaInsets();
 
   // URL params are read once on mount to seed the filter.
@@ -61,6 +64,11 @@ export default function JournalScreen() {
     refresh,
   } = useJournalOverview(id, derivedKey);
   const journal = overview?.metadata ?? null;
+  const { biometricPending } = useBiometricGate({
+    journalId: id,
+    biometric: journal?.biometric,
+    secure: journal?.secure,
+  });
   // An integrity state after a verified unlock is shown in place, never
   // mistaken for a missing journal (which would bounce back home).
   const storageError = overviewError instanceof StorageIntegrityError ? overviewError : null;
@@ -80,6 +88,11 @@ export default function JournalScreen() {
     if (!id) return;
     return onJournalLocked(id, () => setRevoked(true));
   }, [id, onJournalLocked]);
+
+  // An auto-lock hides decrypted content immediately, before keys are zeroed
+  // (the lease is revoked only once the lock completes).
+  const [locking, setLocking] = useState(false);
+  useEffect(() => onAutoLock(() => setLocking(true)), [onAutoLock]);
 
   useFocusEffect(
     useCallback(() => {
@@ -101,6 +114,16 @@ export default function JournalScreen() {
     }, [id]),
   );
   const [showSettings, setShowSettings] = useState(false);
+  const settingsJournalRef = useRef<Omit<NonNullable<typeof overview>['metadata'], never> | null>(
+    null,
+  );
+  const settingsPageCountRef = useRef(0);
+  if (journal) {
+    settingsJournalRef.current = journal;
+  }
+  if (revoked && locked) {
+    settingsJournalRef.current = null;
+  }
   const [showExportModal, setShowExportModal] = useState(false);
   const [showSyncModal, setShowSyncModal] = useState(false);
   const { create: createPage } = useCreatePage(id, derivedKey);
@@ -155,6 +178,10 @@ export default function JournalScreen() {
       });
     return sorted;
   }, [overview, journal?.settings.sort]);
+
+  if (journal) {
+    settingsPageCountRef.current = pages.length;
+  }
 
   // Pages with an encrypted unsaved draft, so a draft stored by an auto-lock
   // can be found again after unlocking.
@@ -246,10 +273,27 @@ export default function JournalScreen() {
     [theme, setThemeName, isDark],
   );
 
-  if (revoked && locked) {
+  if (locking || (revoked && locked) || biometricPending) {
     return (
       <ThemeContext.Provider value={themeContextValue}>
         <LockedPlaceholder />
+      </ThemeContext.Provider>
+    );
+  }
+
+  // Keep JournalSettings (and its ChangePasswordModal result/warnings) mounted
+  // across the brief key-change overview reload when the journal was NOT locked.
+  const activeSettingsJournal = journal ?? settingsJournalRef.current;
+  if (showSettings && activeSettingsJournal) {
+    return (
+      <ThemeContext.Provider value={themeContextValue}>
+        <JournalSettings
+          journal={activeSettingsJournal}
+          pageCount={journal ? pages.length : settingsPageCountRef.current}
+          derivedKey={derivedKey}
+          onClose={() => setShowSettings(false)}
+          onJournalChanged={refresh}
+        />
       </ThemeContext.Provider>
     );
   }
@@ -303,20 +347,6 @@ export default function JournalScreen() {
         >
           <ActivityIndicator size="large" color={theme.colors.primary} />
         </View>
-      </ThemeContext.Provider>
-    );
-  }
-
-  if (showSettings && journal) {
-    return (
-      <ThemeContext.Provider value={themeContextValue}>
-        <JournalSettings
-          journal={journal}
-          pageCount={pages.length}
-          derivedKey={derivedKey}
-          onClose={() => setShowSettings(false)}
-          onJournalChanged={refresh}
-        />
       </ThemeContext.Provider>
     );
   }
@@ -388,7 +418,7 @@ export default function JournalScreen() {
                 { color: theme.colors.textSecondary, fontFamily: theme.fonts.regular },
               ]}
             >
-              {new Date(page.date).toLocaleDateString()}
+              {new Date(page.date).toLocaleDateString(localeFor(lang))}
             </Text>
           </Pressable>
         ))}
@@ -432,6 +462,7 @@ export default function JournalScreen() {
 
         <FloatingActionButton
           icon="+"
+          accessibilityLabel={t.journal.newPage}
           onPress={async () => {
             // A revoked lease (auto-lock) must reject the new-page mutation
             // instead of writing with a revoked key; the journal returns to
@@ -441,7 +472,9 @@ export default function JournalScreen() {
               return;
             }
             try {
-              const pageId = await createPage();
+              // Fails silently (no location) when permission is denied.
+              const location = journal.settings.autoLocation ? await getAutoLocation() : undefined;
+              const pageId = await createPage({ location });
               if (pageId) {
                 const themeParam = overrideName ? `&themeOverride=${overrideName}` : '';
                 router.push(`/page/${pageId}?journalId=${journal.id}&edit=true${themeParam}`);

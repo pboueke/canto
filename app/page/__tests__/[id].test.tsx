@@ -30,6 +30,7 @@ const mockCanGenerateThumbnail = jest.fn(() => false);
 const mockGetAutoLockTimeout = jest.fn(async () => 0);
 let mockPage: Page = p1;
 let mockPageError: Error | null = null;
+let mockOverviewState: { overview: unknown; loading: boolean } = { overview: null, loading: false };
 const mockNavigationListeners: Record<string, (event: unknown) => void> = {};
 
 jest.mock('@expo/vector-icons', () => ({ Feather: () => null }));
@@ -93,6 +94,7 @@ jest.mock('@/hooks/useStorage', () => ({
     loading: false,
     error: mockPageError,
   }),
+  useJournalOverview: () => mockOverviewState,
   saveDraft: (...args: unknown[]) => (mockSaveDraft as (...a: unknown[]) => unknown)(...args),
   getDraft: (...args: unknown[]) => (mockGetDraft as (...a: unknown[]) => unknown)(...args),
   deleteDraft: (...args: unknown[]) => (mockDeleteDraft as (...a: unknown[]) => unknown)(...args),
@@ -382,9 +384,9 @@ describe('page editor encrypted drafts', () => {
   });
 
   it('flushes the draft before an auto-lock zeroes the key, then hides it', async () => {
-    mockGetAutoLockTimeout.mockResolvedValue(1);
     const { getByTestId, queryByText } = await renderEditor();
     fireEvent.press(getByTestId('page-content-edit'));
+    mockGetAutoLockTimeout.mockResolvedValue(1);
 
     await emitAppState('background');
     mockSaveDraft.mockClear();
@@ -403,7 +405,6 @@ describe('page editor encrypted drafts', () => {
   // still flushing. Content must already be hidden, guards bypassed, and a
   // stale discard prompt must not delete the draft the lock is storing.
   it('hides content as soon as an auto-lock starts, before keys are zeroed', async () => {
-    mockGetAutoLockTimeout.mockResolvedValue(1);
     let finishFlush!: () => void;
     mockSaveDraft.mockImplementation(
       () =>
@@ -413,6 +414,9 @@ describe('page editor encrypted drafts', () => {
     );
     const { getByTestId, queryByText } = await renderEditor();
     fireEvent.press(getByTestId('page-content-edit'));
+    // Arm the 1 ms timeout only now: armed before rendering, a slow (loaded)
+    // test runner could let the inactivity deadline lock the editor first.
+    mockGetAutoLockTimeout.mockResolvedValue(1);
 
     // A discard prompt was already open when the lock fired.
     const pending = { preventDefault: jest.fn(), data: { action: { type: 'GO_BACK' } } };
@@ -731,5 +735,62 @@ describe('page editor on web', () => {
     expect((remove.mock.calls as unknown[][]).some((call) => call[1] === listener)).toBe(true);
     delete target.addEventListener;
     delete target.removeEventListener;
+  });
+});
+
+describe('page route biometric gate (0.21.9)', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockPage = p1;
+    mockPageError = null;
+    mockGetDraft.mockResolvedValue(null);
+  });
+  afterEach(() => {
+    mockOverviewState = { overview: null, loading: false };
+  });
+
+  it('shows no page content while the journal details that decide the gate are loading', async () => {
+    mockOverviewState = { overview: null, loading: true };
+    const utils = render(
+      <JournalKeyProvider>
+        <EditorWithKey />
+      </JournalKeyProvider>,
+    );
+    await act(async () => {});
+    expect(utils.queryByTestId('page-content-text')).toBeNull();
+    expect(utils.queryByText('Page p1 content')).toBeNull();
+    // An unlocked user sees the loading view, not "journal locked".
+    expect(utils.queryByTestId('journal-locked')).toBeNull();
+
+    mockOverviewState = {
+      overview: { metadata: { biometric: false, secure: false } },
+      loading: false,
+    };
+    utils.rerender(
+      <JournalKeyProvider>
+        <EditorWithKey />
+      </JournalKeyProvider>,
+    );
+    await waitFor(() => expect(utils.getByTestId('page-content-text')).toBeTruthy());
+  });
+
+  it('keeps the page on screen while the overview reloads after a save', async () => {
+    mockOverviewState = {
+      overview: { metadata: { biometric: false, secure: false } },
+      loading: false,
+    };
+    const utils = await renderEditor();
+    mockOverviewState = {
+      overview: { metadata: { biometric: false, secure: false } },
+      loading: true,
+    };
+    utils.rerender(
+      <JournalKeyProvider>
+        <EditorWithKey />
+      </JournalKeyProvider>,
+    );
+    await act(async () => {});
+    expect(utils.getByTestId('page-content-text')).toBeTruthy();
+    expect(utils.queryByTestId('journal-locked')).toBeNull();
   });
 });

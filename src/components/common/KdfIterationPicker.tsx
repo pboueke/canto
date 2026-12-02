@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { useTheme } from '@/hooks/useTheme';
 import { useI18n } from '@/hooks/useI18n';
@@ -65,54 +65,47 @@ export function KdfIterationPicker({ value, onChange }: KdfIterationPickerProps)
         })}
       </View>
 
-      <Modal
-        visible={showExplain}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setShowExplain(false)}
-      >
-        <View style={styles.overlay}>
-          <View
+      {showExplain && (
+        <View
+          style={[
+            styles.explainInline,
+            webModalContent,
+            { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
+          ]}
+        >
+          <Text
             style={[
-              styles.explainContent,
-              webModalContent,
-              { backgroundColor: theme.colors.background, borderColor: theme.colors.border },
+              styles.explainTitle,
+              { color: theme.colors.text, fontFamily: theme.fonts.bold },
             ]}
+          >
+            {t.security.kdfExplainTitle}
+          </Text>
+          <ScrollView style={styles.explainScroll}>
+            <Text
+              style={[
+                styles.explainBody,
+                { color: theme.colors.textSecondary, fontFamily: theme.fonts.regular },
+              ]}
+            >
+              {t.security.kdfExplainBody}
+            </Text>
+          </ScrollView>
+          <Pressable
+            style={[styles.closeBtn, { backgroundColor: theme.colors.highlight }]}
+            onPress={() => setShowExplain(false)}
           >
             <Text
               style={[
-                styles.explainTitle,
-                { color: theme.colors.text, fontFamily: theme.fonts.bold },
+                styles.closeBtnText,
+                { color: theme.colors.text, fontFamily: theme.fonts.regular },
               ]}
             >
-              {t.security.kdfExplainTitle}
+              {t.common.close}
             </Text>
-            <ScrollView style={styles.explainScroll}>
-              <Text
-                style={[
-                  styles.explainBody,
-                  { color: theme.colors.textSecondary, fontFamily: theme.fonts.regular },
-                ]}
-              >
-                {t.security.kdfExplainBody}
-              </Text>
-            </ScrollView>
-            <Pressable
-              style={[styles.closeBtn, { backgroundColor: theme.colors.highlight }]}
-              onPress={() => setShowExplain(false)}
-            >
-              <Text
-                style={[
-                  styles.closeBtnText,
-                  { color: theme.colors.text, fontFamily: theme.fonts.regular },
-                ]}
-              >
-                {t.common.close}
-              </Text>
-            </Pressable>
-          </View>
+          </Pressable>
         </View>
-      </Modal>
+      )}
     </View>
   );
 }
@@ -153,19 +146,13 @@ const styles = StyleSheet.create({
   pillText: {
     fontSize: 12,
   },
-  overlay: {
-    flex: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
-    backgroundColor: 'rgba(0,0,0,0.4)',
-    padding: 30,
-  },
-  explainContent: {
+  explainInline: {
+    marginTop: 10,
     width: '100%',
-    borderRadius: 16,
-    padding: 24,
+    borderRadius: 12,
+    padding: 16,
     borderWidth: 1,
-    maxHeight: '70%',
+    maxHeight: 240,
   },
   explainTitle: {
     fontSize: 18,

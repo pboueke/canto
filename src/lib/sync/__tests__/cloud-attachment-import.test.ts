@@ -135,4 +135,21 @@ describe('downloadCloudPageAttachments', () => {
       }),
     ).rejects.toThrow('Chunked attachment transfer is unavailable');
   });
+
+  it('stops before reading further attachments once its signal is aborted (M10)', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const remote = remoteStore();
+    await expect(
+      downloadCloudPageAttachments({
+        journalId: 'journal-1',
+        page: page([attachment('legacy', { size: 6 })]),
+        syncKey: new Uint8Array(32),
+        localStore: localStore(),
+        remoteStore: remote,
+        signal: controller.signal,
+      }),
+    ).rejects.toThrow('Cloud import cancelled');
+    expect(remote.downloadAttachment).not.toHaveBeenCalled();
+  });
 });

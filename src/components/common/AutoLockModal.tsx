@@ -11,9 +11,10 @@ import { PrivacyShield } from '@/components/common/PrivacyShield';
  */
 export function AutoLockModal() {
   const { getOverlayState, subscribePrivacyCover, dismissLockScreen } = useJournalKeys();
-  const { locked } = useSyncExternalStore(subscribePrivacyCover, getOverlayState);
+  const { locked, locking } = useSyncExternalStore(subscribePrivacyCover, getOverlayState);
 
   const handleRequestClose = () => {
+    if (locking) return;
     dismissLockScreen();
     if (router.canDismiss()) router.dismissAll();
     router.replace('/');

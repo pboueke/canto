@@ -13,6 +13,7 @@ import { useGoogleAuth } from './GoogleAuthContext';
 import { useJournalKeys } from './JournalKeyContext';
 import { SyncManager, type SyncState } from '@/lib/sync/manager';
 import { GDriveRemoteStore } from '@/lib/sync/gdrive';
+import { clearSyncDebugTrace } from '@/lib/sync/debug-trace';
 import { getLocalStore } from '@/hooks/useStorage';
 import type { SyncProvider, SyncRunOutcome } from '@/lib/sync';
 
@@ -61,6 +62,8 @@ export function useSyncState(journalId: string): SyncState {
       prev.status === next.status &&
       prev.lastSynced === next.lastSynced &&
       prev.error === next.error &&
+      prev.errorCode === next.errorCode &&
+      prev.errorStack === next.errorStack &&
       prev.requiresFreshRenderer === next.requiresFreshRenderer &&
       prev.progress?.current === next.progress?.current &&
       prev.progress?.total === next.progress?.total
@@ -75,8 +78,8 @@ export function useSyncState(journalId: string): SyncState {
 }
 
 export function SyncManagerProvider({ children }: { children: ReactNode }) {
-  const { accessToken, getAccessToken, isSignedIn } = useGoogleAuth();
-  const { onAutoLock } = useJournalKeys();
+  const { accessToken, getAccessToken, refreshAccessToken, isSignedIn } = useGoogleAuth();
+  const { onAutoLock, onAnyJournalLocked } = useJournalKeys();
   const managerRef = useRef<SyncManager | null>(null);
   const [manager, setManager] = useState<SyncManager | null>(null);
 
@@ -120,8 +123,21 @@ export function SyncManagerProvider({ children }: { children: ReactNode }) {
   }, [onAutoLock]);
 
   useEffect(() => {
+    return onAnyJournalLocked((journalId) => {
+      managerRef.current?.cancelSync(journalId);
+    });
+  }, [onAnyJournalLocked]);
+
+  // One manager-owned refresher serves manual and debounced runs alike.
+  useEffect(() => {
+    manager?.setAccessTokenRefresher(refreshAccessToken);
+  }, [manager, refreshAccessToken]);
+
+  useEffect(() => {
     if (!accessToken) {
-      managerRef.current?.disconnect();
+      // Sign-out (or a lost session) cancels running and pending syncs.
+      void managerRef.current?.disconnect();
+      clearSyncDebugTrace();
     }
   }, [accessToken]);
 
@@ -132,9 +148,9 @@ export function SyncManagerProvider({ children }: { children: ReactNode }) {
       if (!accessToken) return { kind: 'authentication-required' } as const;
       const token = await getAccessToken();
       if (!token) return { kind: 'authentication-required' } as const;
-      return activeManager.runJournalSync(journalId, token, derivedKey, getAccessToken);
+      return activeManager.runJournalSync(journalId, token, derivedKey, refreshAccessToken);
     },
-    [accessToken, getAccessToken],
+    [accessToken, getAccessToken, refreshAccessToken],
   );
 
   const cancelSync = useCallback((journalId: string) => {

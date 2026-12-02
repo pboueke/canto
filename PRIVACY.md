@@ -27,6 +27,13 @@ Canto encrypts all data at rest using AES-256-GCM encryption:
 
 For full technical details, see [SECURITY.md](SECURITY.md).
 
+## Screen Privacy
+
+- Journal content is covered whenever the app goes to the background, and an auto-lock hides it before keys are cleared.
+- The iOS app switcher shows a blurred snapshot; Android hides the recents thumbnail.
+- The optional **Block screenshots** setting prevents screenshots and screen recording on Android and iOS. Browsers offer no equivalent, so the Web version only covers content when the window loses focus.
+- Optional **Auto location** attaches your device's position to new pages only when you enabled it for that journal and granted the location permission; the position is stored encrypted with the page and never sent anywhere.
+
 ## Data Collection
 
 Canto collects **none** of the following:
@@ -72,6 +79,7 @@ If you enable biometric unlock for a journal:
 
 - Canto uses the device's biometric API (`expo-local-authentication`) to verify your identity
 - Biometric data (fingerprint, face scan) is processed entirely by the operating system
+- For a password-protected journal, its encryption key is kept in the device's secure store and released only after the operating system confirms your biometrics; it never leaves the device
 - Canto never accesses, stores, or transmits biometric data
 
 ## Data Portability

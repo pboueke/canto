@@ -11,6 +11,7 @@ import { createEncryptionService } from '@/lib/encryption';
 import * as custody from '@/lib/encryption/device';
 import { recoverKeyRotation, _resetKeyCreationPromise } from '@/lib/encryption/device';
 import { aesGcmDecrypt, aesGcmEncrypt } from '@/lib/encryption/utils';
+import { encryptWithLegacyZeroKey } from '@/lib/__tests__/helpers/legacy-zero-key';
 import { deriveKey } from '@/lib/encryption/password';
 import { createPageCatalog } from '@/lib/journal-overview';
 import { chunkedContentForBase64 } from '@/lib/storage/attachment-content';
@@ -311,16 +312,16 @@ describe('web legacy zero-key recovery', () => {
     });
     await rawPut(
       'canto/s1/attachments/eimg-p2-1.jpg',
-      await enc.encrypt(await aesGcmEncrypt('cGljdHVyZQ==', ZERO)),
+      await enc.encrypt(await encryptWithLegacyZeroKey('cGljdHVyZQ==')),
     );
     await rawPut(
       'canto/s1/pages/p2.json',
-      await enc.encrypt(await aesGcmEncrypt(JSON.stringify(edited), ZERO)),
+      await enc.encrypt(await encryptWithLegacyZeroKey(JSON.stringify(edited))),
     );
     await rawPut(
       'canto/s1/page-catalog.json',
       await enc.encrypt(
-        await aesGcmEncrypt(JSON.stringify(createPageCatalog('s1', [edited])), ZERO),
+        await encryptWithLegacyZeroKey(JSON.stringify(createPageCatalog('s1', [edited]))),
       ),
     );
     return { enc, store, realKey, wrongKey };
@@ -357,7 +358,7 @@ describe('web legacy zero-key recovery', () => {
     );
     await rawPut(
       'canto/s1/metadata.json',
-      await enc.encrypt(await aesGcmEncrypt(JSON.stringify(metadata), ZERO)),
+      await enc.encrypt(await encryptWithLegacyZeroKey(JSON.stringify(metadata))),
     );
     const chunked = page('p3', {
       files: [
@@ -374,11 +375,11 @@ describe('web legacy zero-key recovery', () => {
     });
     await rawPut(
       'canto/s1/attachments/chunk-v1-p3-f-g/0',
-      await enc.encrypt(await aesGcmEncrypt('frame', ZERO)),
+      await enc.encrypt(await encryptWithLegacyZeroKey('frame')),
     );
     await rawPut(
       'canto/s1/pages/p3.json',
-      await enc.encrypt(await aesGcmEncrypt(JSON.stringify(chunked), ZERO)),
+      await enc.encrypt(await encryptWithLegacyZeroKey(JSON.stringify(chunked))),
     );
     await expect(store.getJournalOverview!('s1', realKey)).rejects.toMatchObject({
       code: 'LEGACY_ZERO_KEY',
@@ -401,7 +402,7 @@ describe('web legacy zero-key recovery', () => {
       ['canto/z1/pages/p1.json', JSON.stringify(page('p1'))],
       ['canto/z1/page-catalog.json', JSON.stringify(createPageCatalog('z1', [page('p1')]))],
     ] as const) {
-      await rawPut(path, await enc.encrypt(await aesGcmEncrypt(value, ZERO)));
+      await rawPut(path, await enc.encrypt(await encryptWithLegacyZeroKey(value)));
     }
     await expect(store.restoreJournalCatalog!('z1', key)).rejects.toMatchObject({
       code: 'KEY_UNVERIFIABLE',
@@ -430,7 +431,7 @@ describe('web diagnostics and drafts', () => {
     await store.saveJournal(journal('d1', [page('p1'), page('p2')], true) as any, key);
     await rawPut(
       'canto/d1/pages/p2.json',
-      await enc.encrypt(await aesGcmEncrypt(JSON.stringify(page('p2')), ZERO)),
+      await enc.encrypt(await encryptWithLegacyZeroKey(JSON.stringify(page('p2')))),
     );
     await rawPut('canto/orphan/metadata.json', await enc.encrypt('{}'));
     await rawPut('canto/.transactions/t1/marker', '{}');
@@ -580,7 +581,7 @@ describe('web edge paths', () => {
     await rawPut('canto/a1/attachments/bad.jpg', 'not-device-ciphertext');
     await rawPut(
       'canto/a1/pages/p2.json',
-      await enc.encrypt(await aesGcmEncrypt(JSON.stringify(legacyPage), ZERO)),
+      await enc.encrypt(await encryptWithLegacyZeroKey(JSON.stringify(legacyPage))),
     );
     return { store, key };
   }
@@ -724,7 +725,7 @@ describe('web coverage of refusal paths', () => {
     await store.saveJournal(journal('w1', [page('p1')], true) as any, key);
     await rawPut(
       'canto/w1/pages/p1.json',
-      await enc.encrypt(await aesGcmEncrypt(JSON.stringify(page('p1')), ZERO)),
+      await enc.encrypt(await encryptWithLegacyZeroKey(JSON.stringify(page('p1')))),
     );
     await expect(store.restoreJournalCatalog!('w1', other)).rejects.toMatchObject({
       code: 'JOURNAL_LOCKED',
@@ -773,6 +774,7 @@ describe('web multi-tab rotation (cross-platform review)', () => {
         ) => {
           if (options.mode === 'shared') {
             held.push({ name });
+            void callback();
             return new Promise(() => {});
           }
           return callback();

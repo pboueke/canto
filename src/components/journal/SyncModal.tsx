@@ -3,6 +3,7 @@ import { Modal, Pressable, StyleSheet, Switch, Text, View } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { useTheme } from '@/hooks/useTheme';
 import { useI18n } from '@/hooks/useI18n';
+import { localeFor } from '@/i18n/locale';
 import { useGoogleAuth } from '@/contexts/GoogleAuthContext';
 import { useSyncManager, useSyncState } from '@/contexts/SyncManagerContext';
 import { useSaveJournal } from '@/hooks/useStorage';
@@ -66,6 +67,16 @@ export function SyncModal({
   const { saveJournalMetadata } = useSaveJournal();
 
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [signInError, setSignInError] = useState<string | null>(null);
+
+  const handleSignIn = useCallback(async () => {
+    setSignInError(null);
+    const result = await signIn();
+    // Cancelling stays quiet; a failure must not look like nothing happened.
+    if (result?.status === 'error') {
+      setSignInError(t.sync.signInFailed.replace('{code}', result.code));
+    }
+  }, [signIn, t]);
 
   const isSyncEnabled = journal.settings.syncProvider === 'gdrive';
   const formatWarnings = useCallback(
@@ -159,7 +170,7 @@ export function SyncModal({
   );
 
   const lastSyncedText = syncState.lastSynced
-    ? new Date(syncState.lastSynced).toLocaleString()
+    ? new Date(syncState.lastSynced).toLocaleString(localeFor(lang))
     : t.sync.neverSynced;
 
   const isSyncing = syncState.status === 'syncing';
@@ -168,7 +179,7 @@ export function SyncModal({
   const syncBlocked = isCheckpointed || requiresFreshRenderer || !manager;
   const recoveryFeedback =
     syncState.errorCode === 'password-changed-elsewhere' ? t.sync.passwordChangedElsewhere : null;
-  const visibleFeedback = feedback ?? recoveryFeedback;
+  const visibleFeedback = signInError ?? feedback ?? recoveryFeedback;
 
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
@@ -202,7 +213,7 @@ export function SyncModal({
 
           {!isSignedIn ? (
             <Pressable
-              onPress={signIn}
+              onPress={handleSignIn}
               style={[styles.actionBtn, { backgroundColor: theme.colors.primary }]}
             >
               <Feather name="log-in" size={16} color={theme.colors.foreground} />
@@ -263,6 +274,7 @@ export function SyncModal({
                       {t.sync.autoSync}
                     </Text>
                     <Switch
+                      accessibilityLabel={t.sync.autoSync}
                       value={journal.settings.autoSync}
                       onValueChange={handleAutoSyncToggle}
                       trackColor={{ false: theme.colors.border, true: theme.colors.primary }}
@@ -340,7 +352,7 @@ export function SyncModal({
                 styles.feedback,
                 {
                   color:
-                    visibleFeedback === t.sync.syncError || recoveryFeedback
+                    visibleFeedback === t.sync.syncError || recoveryFeedback || signInError
                       ? theme.colors.error
                       : theme.colors.primary,
                   fontFamily: theme.fonts.regular,

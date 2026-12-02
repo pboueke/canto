@@ -16,6 +16,7 @@ import { PrivacyShield } from '@/components/common/PrivacyShield';
 
 interface JournalAccessModalProps {
   visible: boolean;
+  journalId?: string;
   journalTitle: string;
   onClose: () => void;
   onUnlock: (password: string) => Promise<void>;
@@ -24,6 +25,7 @@ interface JournalAccessModalProps {
 
 export function JournalAccessModal({
   visible,
+  journalId,
   journalTitle,
   onClose,
   onUnlock,
@@ -34,29 +36,43 @@ export function JournalAccessModal({
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
   const [rateLimited, setRateLimited] = useState(false);
-  const limiterRef = useRef(createUnlockRateLimiter());
+  const submittingRef = useRef(false);
+  const limiterScopeRef = useRef<string | undefined>(journalId);
+  const limiterRef = useRef(createUnlockRateLimiter(journalId));
+  if (limiterScopeRef.current !== journalId) {
+    limiterScopeRef.current = journalId;
+    limiterRef.current = createUnlockRateLimiter(journalId);
+  }
 
   async function handleUnlock() {
-    if (!password || busy) return;
-    const allowed = await limiterRef.current.attempt();
-    if (!allowed) {
-      setRateLimited(true);
-      return;
-    }
-    setRateLimited(false);
-    setBusy(true);
-    // Defer heavy work so React can paint the spinner first
-    setTimeout(async () => {
-      try {
-        await onUnlock(password);
-        await limiterRef.current.reset();
-        setPassword('');
-      } catch {
-        // error handled by parent
-      } finally {
-        setBusy(false);
+    if (!password || busy || submittingRef.current) return;
+    submittingRef.current = true;
+    const limiter = limiterRef.current;
+    try {
+      const allowed = await limiter.attempt();
+      if (!allowed) {
+        setRateLimited(true);
+        submittingRef.current = false;
+        return;
       }
-    }, 50);
+      setRateLimited(false);
+      setBusy(true);
+      // Defer heavy work so React can paint the spinner first
+      setTimeout(async () => {
+        try {
+          await onUnlock(password);
+          await limiter.reset();
+          setPassword('');
+        } catch {
+          // error handled by parent
+        } finally {
+          submittingRef.current = false;
+          setBusy(false);
+        }
+      }, 50);
+    } catch {
+      submittingRef.current = false;
+    }
   }
 
   function handleClose() {

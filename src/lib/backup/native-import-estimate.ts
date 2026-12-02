@@ -29,14 +29,16 @@ export interface NativeImportDiskEstimate {
 }
 
 /**
- * Estimate future on-disk use from the concrete local chunk format. Attachment
- * ZIP entries are base64 text; each copied owner receives framed base64 chunks,
- * then the device/password AES-GCM layers stored as base64 text.
+ * Estimate future on-disk use from the concrete local chunk format.
+ * Unencrypted exports store raw binary attachments (1.0x), while encrypted
+ * exports wrap base64 payloads in AES-GCM (~0.75x decoded). Each copied owner
+ * receives framed base64 chunks wrapped in device/password AES-GCM layers.
  */
 export function estimateNativeImportDiskUse(
   entries: readonly NativeArchiveEntry[],
   attachmentCopies: ReadonlyMap<string, number>,
   chunkSize: number,
+  encrypted = false,
 ): NativeImportDiskEstimate {
   let localStorageBytes = 0;
   let largestTemporaryEntryBytes = 0;
@@ -46,7 +48,7 @@ export function estimateNativeImportDiskUse(
     if (entry.name.startsWith('attachments/')) {
       largestTemporaryEntryBytes = Math.max(largestTemporaryEntryBytes, entry.size);
       const copies = attachmentCopies.get(entry.name) ?? 0;
-      const decodedBytes = maximumDecodedBase64Bytes(entry.size);
+      const decodedBytes = encrypted ? maximumDecodedBase64Bytes(entry.size) : entry.size;
       const chunkCount = Math.ceil(decodedBytes / chunkSize);
       let perCopy = encryptedStorageLength(ATTACHMENT_MANIFEST_METADATA_BYTES);
       for (let index = 0; index < chunkCount; index += 1) {

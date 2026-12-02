@@ -5,7 +5,9 @@ import type { SyncRunOutcome } from '@/lib/sync';
 
 const mockEvents: string[] = [];
 const mockRefresh = jest.fn();
-const mockCreatePage = jest.fn(async () => 'p-new');
+const mockCreatePage = jest.fn(async (_options?: unknown) => 'p-new');
+const mockGetAutoLocation = jest.fn(async () => ({ latitude: 4, longitude: 5 }));
+jest.mock('@/lib/auto-location', () => ({ getAutoLocation: () => mockGetAutoLocation() }));
 // Mirrors the write-capability seam: false while the journal holds a valid key
 // lease, true after an auto-lock revokes it (set per-test).
 let mockKeyLeaseLocked = false;
@@ -92,7 +94,13 @@ jest.mock('@/hooks/useStorage', () => ({
   },
   listDrafts: async () => mockDraftIds,
   useCreatePage: () => ({ create: mockCreatePage }),
-  useAttachment: () => ({ getAttachment: mockGetAttachment }),
+  useAttachment: () => ({
+    getAttachment: mockGetAttachment,
+    materializeImage: async () => {
+      await mockGetAttachment();
+      return { uri: 'file:///cache/attachment-display/thumb.jpg', release: jest.fn() };
+    },
+  }),
 }));
 
 jest.mock('@/hooks/useKeyLease', () => ({
@@ -107,8 +115,13 @@ jest.mock('@/contexts/JournalKeyContext', () => ({
       mockLockListeners.push(listener);
       return () => undefined;
     },
+    onAutoLock: (listener: () => void) => {
+      mockAutoLockListeners.push(listener);
+      return () => undefined;
+    },
   }),
 }));
+const mockAutoLockListeners: (() => void)[] = [];
 
 jest.mock('@/hooks/useFilter', () => ({
   useFilter: (pages: unknown[]) => ({
@@ -342,6 +355,34 @@ describe('JournalScreen open scheduling', () => {
     expect(mockCreatePage).toHaveBeenCalledTimes(1);
   });
 
+  it('attaches the current location to new pages only when autoLocation is on (Low)', async () => {
+    const original = mockJournal.settings;
+    try {
+      (mockJournal as { settings: Record<string, unknown> }).settings = {
+        ...original,
+        autoLocation: true,
+      };
+      const { getByTestId } = render(<JournalScreen />);
+      fireEvent.press(getByTestId('new-page'));
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(mockCreatePage).toHaveBeenCalledWith({ location: { latitude: 4, longitude: 5 } });
+    } finally {
+      (mockJournal as { settings: Record<string, unknown> }).settings = original;
+    }
+    mockCreatePage.mockClear();
+    mockGetAutoLocation.mockClear();
+    const plain = render(<JournalScreen />);
+    fireEvent.press(plain.getAllByTestId('new-page').at(-1)!);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(mockGetAutoLocation).not.toHaveBeenCalled();
+    expect(mockCreatePage).toHaveBeenCalledWith({ location: undefined });
+  });
+
   it('blocks the new-page FAB with a localized locked error when the key lease is revoked', async () => {
     const alertSpy = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
     mockKeyLeaseLocked = true;
@@ -367,6 +408,14 @@ describe('JournalScreen open scheduling', () => {
     rerender(<JournalScreen />);
     expect(getByTestId('journal-locked')).toBeTruthy();
     expect(queryByTestId('new-page')).toBeNull();
+  });
+
+  it('hides every page as soon as an auto-lock starts (Low)', () => {
+    const { getByTestId } = render(<JournalScreen />);
+    act(() => {
+      for (const listener of mockAutoLockListeners) listener();
+    });
+    expect(getByTestId('journal-locked')).toBeTruthy();
   });
 
   it('shows the integrity panel instead of bouncing home for a verified-but-unreadable journal', () => {

@@ -1374,9 +1374,14 @@ describe('chunked attachment storage (web)', () => {
     ).rejects.toThrow('Chunked content descriptor required');
 
     for (let index = 0; index < 4; index++) {
-      await putRawStorageRecord(`redirect-${index}.redirect`, `enc:redirect-${index + 1}`);
+      await putRawStorageRecord(
+        `canto/j1/attachments/redirect-${index}.redirect`,
+        `enc:canto/j1/attachments/redirect-${index + 1}`,
+      );
     }
-    await expect(store.getAttachment('redirect-0')).rejects.toThrow('redirect chain is too deep');
+    await expect(store.getAttachment('canto/j1/attachments/redirect-0')).rejects.toThrow(
+      'redirect chain is too deep',
+    );
   });
 
   it('reports missing, legacy-unknown, and malformed attachment sizes without reading payloads', async () => {
@@ -2439,7 +2444,7 @@ describe('encrypted operations (web/IndexedDB)', () => {
     const store = createLocalStore(encryption);
     await store.initialize();
 
-    const result = await store.getAttachment('nonexistent/path');
+    const result = await store.getAttachment('canto/j1/attachments/nonexistent.bin');
     expect(result).toBeNull();
   });
 

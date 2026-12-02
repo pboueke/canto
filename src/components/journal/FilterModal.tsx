@@ -1,6 +1,7 @@
 import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { useTheme } from '@/hooks/useTheme';
+import { getContrastText } from '@/styles/themes';
 import { useI18n } from '@/hooks/useI18n';
 import { Tag } from '@/components/common/Tag';
 import type { Filter } from 'canto-data';
@@ -24,6 +25,7 @@ interface PropertyButtonProps {
 
 function PropertyButton({ icon, label, active, onPress }: PropertyButtonProps) {
   const { theme } = useTheme();
+  const onPrimary = getContrastText(theme.colors.primary);
   return (
     <Pressable
       style={[
@@ -35,12 +37,12 @@ function PropertyButton({ icon, label, active, onPress }: PropertyButtonProps) {
       ]}
       onPress={onPress}
     >
-      <Feather name={icon} size={18} color={active ? '#fff' : theme.colors.text} />
+      <Feather name={icon} size={18} color={active ? onPrimary : theme.colors.text} />
       <Text
         style={[
           styles.propLabel,
           {
-            color: active ? '#fff' : theme.colors.text,
+            color: active ? onPrimary : theme.colors.text,
             fontFamily: theme.fonts.regular,
           },
         ]}
@@ -66,7 +68,7 @@ export function FilterModal({
   const unselectedTags = availableTags.filter((tag) => !selectedTags.includes(tag.toLowerCase()));
 
   return (
-    <Modal visible={visible} animationType="slide" transparent>
+    <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
       <View style={styles.overlay}>
         <View style={[styles.content, { backgroundColor: theme.colors.background }]}>
           <View style={styles.header}>
@@ -155,7 +157,14 @@ export function FilterModal({
             style={[styles.doneBtn, { backgroundColor: theme.colors.primary }]}
             onPress={onClose}
           >
-            <Text style={[styles.doneText, { fontFamily: theme.fonts.bold }]}>{t.common.done}</Text>
+            <Text
+              style={[
+                styles.doneText,
+                { color: getContrastText(theme.colors.primary), fontFamily: theme.fonts.bold },
+              ]}
+            >
+              {t.common.done}
+            </Text>
           </Pressable>
         </View>
       </View>
@@ -238,7 +247,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   doneText: {
-    color: '#fff',
     fontSize: 16,
   },
 });

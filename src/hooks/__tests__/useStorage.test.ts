@@ -53,7 +53,6 @@ jest.mock('@/lib/storage/bootstrap', () => ({
 
 import {
   useJournals,
-  useJournal,
   useJournalOverview,
   usePage,
   useSavePage,
@@ -301,41 +300,6 @@ describe('useJournals', () => {
   });
 });
 
-describe('useJournal', () => {
-  it('loads journal by id', async () => {
-    const jc = makeJournalContent();
-    mockStore.getJournal.mockResolvedValueOnce(jc);
-
-    const { result } = renderHook(() => useJournal('j1'));
-
-    await waitFor(() => expect(result.current.loading).toBe(false));
-    expect(result.current.journal).toEqual(jc);
-  });
-
-  it('handles undefined id gracefully', async () => {
-    const { result } = renderHook(() => useJournal(undefined));
-
-    await waitFor(() => expect(result.current.loading).toBe(false));
-    expect(result.current.journal).toBeNull();
-  });
-
-  it('passes derivedKey to store', async () => {
-    const key = new Uint8Array([1, 2, 3]);
-    mockStore.getJournal.mockResolvedValueOnce(null);
-
-    const { result } = renderHook(() => useJournal('j1', key));
-    await waitFor(() => expect(result.current.loading).toBe(false));
-    expect(mockStore.getJournal).toHaveBeenCalledWith('j1', key);
-  });
-
-  it('sets error on failure', async () => {
-    mockStore.getJournal.mockRejectedValueOnce(new Error('nope'));
-    const { result } = renderHook(() => useJournal('j1'));
-    await waitFor(() => expect(result.current.loading).toBe(false));
-    expect(result.current.error?.message).toBe('nope');
-  });
-});
-
 describe('useJournalOverview', () => {
   it('loads the catalog-backed overview without calling getJournal', async () => {
     const overview = {
@@ -356,6 +320,68 @@ describe('useJournalOverview', () => {
       expect.objectContaining({ onRebuildProgress: expect.any(Function) }),
     );
     expect(mockStore.getJournal).not.toHaveBeenCalled();
+  });
+
+  it('never reports a settled empty overview while reloading under a new key', async () => {
+    // Removing or changing a password swaps the journal key. The result read
+    // under the old key is hidden at once; reporting `loading: false` with no
+    // overview in that render made JournalScreen redirect home (device finding).
+    const overview = {
+      metadata: { ...makeJournal(), settings: { ...DEFAULT_JOURNAL_SETTINGS }, version: 1 },
+      pages: [],
+      tags: [],
+      latestModified: 0,
+    };
+    mockStore.getJournalOverview.mockResolvedValueOnce(overview);
+    const keyA = new Uint8Array(32).fill(1);
+    const keyB = new Uint8Array(32).fill(2);
+    const renders: { loading: boolean; hasOverview: boolean }[] = [];
+    const { result, rerender } = renderHook(
+      ({ key }: { key: Uint8Array }) => {
+        const value = useJournalOverview('j1', key);
+        renders.push({ loading: value.loading, hasOverview: !!value.overview });
+        return value;
+      },
+      { initialProps: { key: keyA } },
+    );
+    await waitFor(() => expect(result.current.overview).toEqual(overview));
+
+    let resolveReload!: (value: typeof overview) => void;
+    mockStore.getJournalOverview.mockReturnValueOnce(
+      new Promise<typeof overview>((resolve) => {
+        resolveReload = resolve;
+      }),
+    );
+    renders.length = 0;
+    rerender({ key: keyB });
+
+    expect(renders.filter((r) => !r.loading && !r.hasOverview)).toEqual([]);
+    await act(async () => {
+      resolveReload(overview);
+    });
+    expect(result.current).toEqual(expect.objectContaining({ loading: false, overview }));
+  });
+
+  it('settles with the error when a reload under a new key fails', async () => {
+    const overview = {
+      metadata: { ...makeJournal(), settings: { ...DEFAULT_JOURNAL_SETTINGS }, version: 1 },
+      pages: [],
+      tags: [],
+      latestModified: 0,
+    };
+    mockStore.getJournalOverview.mockResolvedValueOnce(overview);
+    const { result, rerender } = renderHook(
+      ({ key }: { key: Uint8Array }) => useJournalOverview('j1', key),
+      { initialProps: { key: new Uint8Array(32).fill(1) } },
+    );
+    await waitFor(() => expect(result.current.overview).toEqual(overview));
+
+    mockStore.getJournalOverview.mockRejectedValueOnce(new Error('unreadable'));
+    rerender({ key: new Uint8Array(32).fill(2) });
+
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.overview).toBeNull();
+    expect(result.current.error?.message).toBe('unreadable');
   });
 
   it('refreshes only when its journal is invalidated', async () => {
@@ -1199,11 +1225,6 @@ describe('non-Error storage failures', () => {
     const journals = renderHook(() => useJournals());
     await waitFor(() => expect(journals.result.current.loading).toBe(false));
     expect(journals.result.current.error?.message).toBe('journal list unavailable');
-
-    mockStore.getJournal.mockRejectedValueOnce('journal unavailable');
-    const journal = renderHook(() => useJournal('j1'));
-    await waitFor(() => expect(journal.result.current.loading).toBe(false));
-    expect(journal.result.current.error?.message).toBe('journal unavailable');
 
     mockStore.getJournalOverview.mockRejectedValueOnce('overview unavailable');
     const overview = renderHook(() => useJournalOverview('j1'));

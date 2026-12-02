@@ -3,9 +3,19 @@ const { findNamedBlock, findReleaseBuildType } = require('./gradleBlock');
 
 const RELEASE_SIGNING_BLOCK = `        release {
             storeFile file('upload-keystore.jks')
-            storePassword System.getenv("KEYSTORE_PASSWORD") ?: ''
+            def keystorePwd = System.getenv("KEYSTORE_PASSWORD")
+            def keyPwd = System.getenv("KEY_PASSWORD")
+            if (gradle.startParameter.taskNames.any { it.toLowerCase().contains("release") }) {
+                if (!keystorePwd) {
+                    throw new GradleException("Missing required KEYSTORE_PASSWORD environment variable for release signing.")
+                }
+                if (!keyPwd) {
+                    throw new GradleException("Missing required KEY_PASSWORD environment variable for release signing.")
+                }
+            }
+            storePassword keystorePwd
             keyAlias 'upload'
-            keyPassword System.getenv("KEY_PASSWORD") ?: ''
+            keyPassword keyPwd
         }`;
 
 const DEBUG_SIGNING_BLOCK = `        debug {

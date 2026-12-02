@@ -1,5 +1,81 @@
 # Changelog
 
+## v0.21.8 - Auto-lock, unlock limit, sync and web import fixes
+
+- **fix: auto-lock works every time** — after the first auto-lock, later ones did nothing and left the journal key in memory.
+- **fix: no permanent lockout after many wrong passwords** — after 16 failed attempts the journal refused every later attempt, even with the correct password. It now allows one attempt every 30 minutes.
+- **fix: sync no longer fails on attachments from an old app install** — such attachments are skipped with a warning, as before 0.21.1.
+- **fix: importing a backup works on web again** — the stricter web security policy from 0.21.6 blocked the browser from reading the picked backup file.
+- **fix: opening a page from a direct link waits for the biometric check** — on a biometric journal without a password, the page could show for a moment before the fingerprint or face prompt.
+- **security: patched `cross-spawn`** (GHSA-ghv9-86vm-4v8m).
+- docs: corrected the note on password key strength for older journals.
+
+## v0.21.7 - Fixes from device testing
+
+- **fix: journals from 0.21.0 open after updating** — journals without a stored password-key setting opened as "This journal needs attention" because the wrong default was used.
+- **fix: removing a password shows the result** instead of jumping to the home screen.
+- **fix: Back cancels date pickers** — closing a date or time picker no longer applies the date or marks the page as changed.
+- **fix: Back in Journal Settings** closes Settings instead of leaving the journal; Escape does the same on web.
+- **fix: Back cancels delete confirmations** on Android.
+- **fix: Google sign-in failures are shown** with the error code instead of failing silently, on Android and web.
+- **fix: Block screenshots protects the open Security dialog** as soon as it is turned on.
+- **fix: unencrypted backups no longer claim to be encrypted** when importing.
+- **fix: consistent dates** — filter chips use the same date format as the page list.
+- **fix: translations and accessibility** — "About Canto" is translated, every switch has a spoken label, and the add-tag icon is readable in every theme.
+
+## v0.21.6 - Web security headers, CI and maintenance
+
+- **security: enforced Content Security Policy on web**, with stricter security headers.
+- **chore: dependency cleanup** — test-only packages removed from the app and runtime advisories reduced.
+- **ci: hardened workflows** — the pull-request reviewer runs a pinned version and never passes PR text through the shell; new dependency-audit and web-export jobs.
+- docs: setup, contributing and export documentation brought up to date.
+
+## v0.21.5 - UI reliability, contrast, translations and accessibility
+
+- **fix: editor follows the journal key** — an open page unlocks when its key arrives late and follows a password change; photos and files picked at the same time are all kept.
+- **fix: readable text on coloured buttons** — text and icons on accent colours pick a contrasting colour in every theme, including dark ones.
+- **fix: Android Back closes dialogs**, and the web image viewer works with buttons and the keyboard.
+- **fix: translations and right-to-left** — dates follow the app language, Arabic lays out right-to-left, and remaining English labels are translated.
+- **fix: accessibility** — icon-only buttons have spoken labels and roles.
+
+## v0.21.4 - Google Drive sync reliability
+
+- **fix: deletes and edits across devices** — the newer change wins; an older delete no longer removes a newer edit, and the other way round.
+- **fix: a password changed on another device is detected** — sync stops and explains how to recover instead of re-encrypting the cloud copy.
+- **fix: edits made during a sync are kept** — a page saved while a sync runs is no longer overwritten by the downloaded copy.
+- **fix: sign-in refresh and sign-out** — expired Google tokens are replaced on Android and web, and signing out stops running syncs.
+- **fix: sync failures are shown** instead of being reported as success, with clearer retry and cancel behaviour.
+
+## v0.21.3 - Storage, backup and archive hardening
+
+- **fix: exports leave nothing behind** — the exported file is removed from the app's cache after sharing or cancelling, and old leftovers are cleaned up.
+- **fix: malformed or oversized backups are rejected** — imports check entry names, counts and sizes before unpacking.
+- **fix: web tabs don't overwrite each other** — changes, imports and key rotation are coordinated across open tabs.
+- **fix: Android imports keep password protection** for journals that had a password.
+- **fix: stricter checks on stored journals and pages**, and more robust handling of the native backup archive.
+
+## v0.21.2 - Security, key lifecycle and privacy hardening
+
+- **fix: unlock attempts are limited per journal** — failures add up across lockouts (30 s after 6 wrong passwords, 5 min after 11, 30 min after 16) and survive a restart.
+- **fix: safer device key** — an invalid or missing device key is reported instead of being silently replaced, and rotation refuses to start in that state.
+- **fix: auto-lock is on time** — the lock fires at the exact deadline, Back can't reveal content behind it, and on web typing and clicks count as activity.
+- **fix: biometric unlock on direct links** — opening a journal or page from a link asks for biometrics like the home screen does.
+- **fix: debug tools are off in release builds**, and debug traces are cleared.
+- **fix: safer links in pages** — only web and email links open; `javascript:` and other schemes are blocked.
+- **fix: privacy cover over dialogs** — the lock and privacy screens also hide open dialogs, and Android keeps Canto's content out of the recent apps screen.
+- **fix: keys are wiped from memory after use**, with stricter checks in the encryption code.
+
+## v0.21.1 - Critical audit fixes
+
+- **fix: deleting a password-protected journal needs its password** — the password is checked against the journal's records before anything is deleted; a wrong password no longer deletes the journal.
+- **fix: changing or removing a password no longer breaks journals with deleted pages** — every stored page, including deleted ones, and the page list are re-encrypted with the new key in one step.
+- **fix: removing a password starts a fresh key** — the synced copy can no longer be corrupted, and another device can no longer bring back the old password.
+- **fix: backups can't reach files outside their journal** — attachment paths in an imported backup are checked before anything is written or read.
+- **fix: no data written with an empty key** — a key stays intact while a sync, password change or export is still using it.
+- **fix: older encrypted attachments download again** in sync and cloud import instead of failing.
+- **fix: confirm the new password** — changing a password now requires typing it twice.
+- test: end-to-end coverage for journal deletion, re-encryption, salt rotation, import containment and key lifetime.
+
 ## v0.21.0 - Lock-screen privacy and device-key integrity
 
 - **fix: Android device-key rotation lost journal access** — on Android, rotating the device key re-encrypted only the journal index, then deleted the old key every journal record still needed, leaving all journals unreadable. Rotation now covers every journal record and refuses to commit unless every journal was staged. This affected rotations in 0.19.2–0.20.2.

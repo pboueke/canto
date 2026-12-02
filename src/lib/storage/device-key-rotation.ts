@@ -1,4 +1,4 @@
-import { aesGcmDecrypt, aesGcmEncrypt } from '@/lib/encryption/utils';
+import { aesGcmDecrypt, aesGcmEncrypt, releaseAndZeroAesKey } from '@/lib/encryption/utils';
 import type { EncryptionService } from '@/lib/encryption';
 import { RotationInterruptedError } from './integrity';
 
@@ -131,100 +131,113 @@ export async function runDeviceKeyRotation(
     );
   }
   await io.preflight();
+  // On a brand-new empty library, no record has been encrypted yet so the
+  // device key may not be provisioned in SecureStore/localStorage. Preflight
+  // has already verified zero unreadable/unindexed records exist; provisioning
+  // via encrypt('') fails closed if storage holds a corrupted key and ensures
+  // prepareKeyRotation() always rotates a real existing key.
+  if (typeof encryption.encrypt === 'function') {
+    await encryption.encrypt('');
+  }
 
   const { oldKey, newKey } = await custody.prepareKeyRotation();
-  const oldDecrypt = async (ciphertext: string) => {
+  try {
+    const oldDecrypt = async (ciphertext: string) => {
+      try {
+        return await encryption.decrypt(ciphertext);
+      } catch {
+        // The cached current key may predate an earlier, partially applied
+        // rotation; the durable current key is the last authority.
+        return await aesGcmDecrypt(ciphertext, oldKey);
+      }
+    };
+    const newEncrypt = (plaintext: string) => aesGcmEncrypt(plaintext, newKey);
+
     try {
-      return await encryption.decrypt(ciphertext);
-    } catch {
-      // The cached current key may predate an earlier, partially applied
-      // rotation; the durable current key is the last authority.
-      return await aesGcmDecrypt(ciphertext, oldKey);
+      await io.stage(oldDecrypt, newEncrypt, onProgress);
+    } catch (error) {
+      await io.discard();
+      throw error;
     }
-  };
-  const newEncrypt = (plaintext: string) => aesGcmEncrypt(plaintext, newKey);
 
-  try {
-    await io.stage(oldDecrypt, newEncrypt, onProgress);
-  } catch (error) {
-    await io.discard();
-    throw error;
-  }
+    /**
+     * Restore the old current key after a failure before the commit point. If
+     * even that fails, the durable keys are uncertain: refuse every write until
+     * restart, where recovery rolls back to the old key. The cached device key
+     * still holds the old key, so nothing was written under the new one.
+     */
+    const rollBack = async () => {
+      try {
+        await custody.abortKeyRotation();
+      } catch {
+        io.seal();
+        throw new RotationInterruptedError();
+      }
+      encryption.clearSession();
+      await io.discard();
+    };
 
-  /**
-   * Restore the old current key after a failure before the commit point. If
-   * even that fails, the durable keys are uncertain: refuse every write until
-   * restart, where recovery rolls back to the old key. The cached device key
-   * still holds the old key, so nothing was written under the new one.
-   */
-  const rollBack = async () => {
     try {
-      await custody.abortKeyRotation();
-    } catch {
-      io.seal();
-      throw new RotationInterruptedError();
-    }
-    encryption.clearSession();
-    await io.discard();
-  };
-
-  try {
-    await custody.beginKeyRotation(oldKey, newKey);
-  } catch (error) {
-    // Nothing references the new key yet; restore the old current alias.
-    await rollBack();
-    throw error;
-  }
-
-  try {
-    await io.markCommitting();
-  } catch (error) {
-    if (!(await io.isCommitting().catch(() => true))) {
+      await custody.beginKeyRotation(oldKey, newKey);
+    } catch (error) {
+      // Nothing references the new key yet; restore the old current alias.
       await rollBack();
       throw error;
     }
-    io.seal();
-    throw new RotationInterruptedError();
-  }
-  // Past the commit point. Queued writers resume only after this operation
-  // returns; swapping the cached device key now means none of them can write
-  // under the old key that is about to be retired, while no write could ever
-  // land under the new key if the cutover had been rolled back. Reads keep
-  // falling back to PREVIOUS.
-  encryption.clearSession();
 
-  try {
     try {
-      await io.apply();
-    } catch {
-      // One in-process retry covers a transient write failure; replay is
-      // byte-identical and idempotent.
-      await io.apply();
+      await io.markCommitting();
+    } catch (error) {
+      if (!(await io.isCommitting().catch(() => true))) {
+        await rollBack();
+        throw error;
+      }
+      io.seal();
+      throw new RotationInterruptedError();
     }
-    await io.verify(newKey);
-    await io.cleanup();
-  } catch {
-    // Past the commit point: never abort. Both keys remain durable, so every
-    // record stays readable, and startup replays the committed transaction.
-    io.seal();
-    throw new RotationInterruptedError();
-  }
+    // Past the commit point. Queued writers resume only after this operation
+    // returns; swapping the cached device key now means none of them can write
+    // under the old key that is about to be retired, while no write could ever
+    // land under the new key if the cutover had been rolled back. Reads keep
+    // falling back to PREVIOUS.
+    encryption.clearSession();
 
-  try {
-    await custody.commitKeyRotation(newKey);
-  } catch (error) {
-    // Data is fully rotated and verified, and new writes already use the new
-    // key. Keep the completion marker: startup finalization uses it to discard
-    // the fallback. Clearing it here would make startup restore the old key.
-    console.warn('[Canto] Device-key fallback cleanup deferred to next startup:', error);
-    return;
+    try {
+      try {
+        await io.apply();
+      } catch {
+        // One in-process retry covers a transient write failure; replay is
+        // byte-identical and idempotent.
+        await io.apply();
+      }
+      await io.verify(newKey);
+      await io.cleanup();
+    } catch {
+      // Past the commit point: never abort. Both keys remain durable, so every
+      // record stays readable, and startup replays the committed transaction.
+      io.seal();
+      throw new RotationInterruptedError();
+    }
+
+    try {
+      await custody.commitKeyRotation(newKey);
+    } catch (error) {
+      // Data is fully rotated and verified, and new writes already use the new
+      // key. Keep the completion marker: startup finalization uses it to discard
+      // the fallback. Clearing it here would make startup restore the old key.
+      console.warn('[Canto] Device-key fallback cleanup deferred to next startup:', error);
+      return;
+    }
+    try {
+      await io.clearCompletionMarker();
+    } catch (error) {
+      // The rotation succeeded. The next rotation's preflight clears a stale
+      // marker before any key changes, so a leftover marker is harmless.
+      console.warn('[Canto] Device-key completion marker cleanup deferred:', error);
+    }
+    encryption.clearSession();
+  } finally {
+    releaseAndZeroAesKey(oldKey);
+    releaseAndZeroAesKey(newKey);
   }
-  try {
-    await io.clearCompletionMarker();
-  } catch (error) {
-    // The rotation succeeded. The next rotation's preflight clears a stale
-    // marker before any key changes, so a leftover marker is harmless.
-    console.warn('[Canto] Device-key completion marker cleanup deferred:', error);
-  }
-  encryption.clearSession();
 }

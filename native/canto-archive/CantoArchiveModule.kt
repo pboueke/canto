@@ -14,9 +14,13 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStream
 import java.nio.charset.StandardCharsets
+import java.util.Collections
+import java.util.LinkedHashMap
 import java.util.UUID
 import java.util.concurrent.CancellationException
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import java.util.zip.CRC32
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
@@ -31,10 +35,74 @@ import java.util.zip.ZipFile
 class CantoArchiveModule(
     private val context: ReactApplicationContext,
 ) : ReactContextBaseJavaModule(context) {
-    private val archives = ConcurrentHashMap<String, File>()
-    private val cancelledExtractions = ConcurrentHashMap.newKeySet<String>()
+    private class ArchiveHandle(
+        val file: File,
+    ) {
+        var activeOps: Int = 0
+        var closed: Boolean = false
+    }
+
+    private val archives = ConcurrentHashMap<String, ArchiveHandle>()
+    private val cancelledLock = Any()
+    private val cancelledExtractions: MutableSet<String> =
+        Collections.newSetFromMap(
+            object : LinkedHashMap<String, Boolean>(64, 0.75f, false) {
+                override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Boolean>?): Boolean =
+                    size > MAX_CANCELLED_EXTRACTIONS
+            },
+        )
+    private val executor: ExecutorService = Executors.newCachedThreadPool()
 
     override fun getName(): String = "CantoArchive"
+
+    override fun invalidate() {
+        super.invalidate()
+        executor.shutdownNow()
+        val ids = archives.keys.toList()
+        for (id in ids) {
+            val handle = archives.remove(id) ?: continue
+            synchronized(handle) {
+                handle.closed = true
+                handle.file.delete()
+            }
+        }
+        synchronized(cancelledLock) {
+            cancelledExtractions.clear()
+        }
+    }
+
+    private fun isCancelled(operationId: String): Boolean =
+        synchronized(cancelledLock) { cancelledExtractions.contains(operationId) }
+
+    private fun clearCancellation(operationId: String) {
+        synchronized(cancelledLock) { cancelledExtractions.remove(operationId) }
+    }
+
+    private fun acquireArchive(archiveId: String): ArchiveHandle {
+        val handle =
+            archives[archiveId]
+                ?: throw IllegalArgumentException("Archive handle is no longer available")
+        synchronized(handle) {
+            if (handle.closed) {
+                throw IllegalArgumentException("Archive handle is no longer available")
+            }
+            handle.activeOps += 1
+        }
+        return handle
+    }
+
+    private fun releaseArchive(handle: ArchiveHandle) {
+        var shouldDelete = false
+        synchronized(handle) {
+            handle.activeOps = (handle.activeOps - 1).coerceAtLeast(0)
+            if (handle.closed && handle.activeOps == 0) {
+                shouldDelete = true
+            }
+        }
+        if (shouldDelete) {
+            handle.file.delete()
+        }
+    }
 
     @ReactMethod
     fun open(
@@ -43,7 +111,7 @@ class CantoArchiveModule(
         expectedFingerprint: String?,
         promise: Promise,
     ) {
-        Thread {
+        executor.execute {
             var archive: File? = null
             try {
                 val id = UUID.randomUUID().toString()
@@ -57,7 +125,7 @@ class CantoArchiveModule(
                 archive = copiedArchive
                 openSource(sourceUri).use { input ->
                     FileOutputStream(copiedArchive).use { output ->
-                        copyBounded(input, output) { cancelledExtractions.contains(operationId) }
+                        copyBounded(input, output, MAX_ARCHIVE_COMPRESSED_BYTES) { isCancelled(operationId) }
                     }
                 }
 
@@ -67,7 +135,7 @@ class CantoArchiveModule(
                 ZipFile(copiedArchive).use { zip ->
                     val enumeration = zip.entries()
                     while (enumeration.hasMoreElements()) {
-                        if (cancelledExtractions.contains(operationId)) {
+                        if (isCancelled(operationId)) {
                             throw CancellationException("ZIP archive copy cancelled")
                         }
                         val entry = enumeration.nextElement()
@@ -90,7 +158,7 @@ class CantoArchiveModule(
                     }
                 }
 
-                archives[id] = copiedArchive
+                archives[id] = ArchiveHandle(copiedArchive)
                 archive = null
                 val result = Arguments.createMap()
                 result.putString("id", id)
@@ -102,9 +170,9 @@ class CantoArchiveModule(
                 val code = if (error is CancellationException) "CANTO_ARCHIVE_CANCELLED" else "CANTO_ARCHIVE_OPEN"
                 promise.reject(code, error.message, error)
             } finally {
-                cancelledExtractions.remove(operationId)
+                clearCancellation(operationId)
             }
-        }.start()
+        }
     }
 
     @ReactMethod
@@ -114,18 +182,23 @@ class CantoArchiveModule(
         maxBytes: Double,
         promise: Promise,
     ) {
-        try {
-            val archive = archiveFor(archiveId)
-            val limit = maxBytes.toLong()
-            require(limit in 1..MAX_TEXT_ENTRY_BYTES) { "Invalid text-entry limit" }
-            ZipFile(archive).use { zip ->
-                val entry = entryFor(zip, entryName)
-                require(!entry.isDirectory && entry.size <= limit) { "ZIP text entry exceeds limit: $entryName" }
-                val bytes = zip.getInputStream(entry).use { input -> readExactlyBounded(input, entry) }
-                promise.resolve(String(bytes, StandardCharsets.UTF_8))
+        executor.execute {
+            var handle: ArchiveHandle? = null
+            try {
+                handle = acquireArchive(archiveId)
+                val limit = maxBytes.toLong()
+                require(limit in 1..MAX_TEXT_ENTRY_BYTES) { "Invalid text-entry limit" }
+                ZipFile(handle.file).use { zip ->
+                    val entry = entryFor(zip, entryName)
+                    require(!entry.isDirectory && entry.size <= limit) { "ZIP text entry exceeds limit: $entryName" }
+                    val bytes = zip.getInputStream(entry).use { input -> readExactlyBounded(input, entry) }
+                    promise.resolve(String(bytes, StandardCharsets.UTF_8))
+                }
+            } catch (error: Exception) {
+                promise.reject("CANTO_ARCHIVE_READ", error.message, error)
+            } finally {
+                handle?.let { releaseArchive(it) }
             }
-        } catch (error: Exception) {
-            promise.reject("CANTO_ARCHIVE_READ", error.message, error)
         }
     }
 
@@ -140,22 +213,23 @@ class CantoArchiveModule(
     ) {
         // Extraction is deliberately off the native-modules queue so cancel() can
         // arrive while a large entry is being copied.
-        Thread {
+        executor.execute {
             var destination: File? = null
+            var handle: ArchiveHandle? = null
             try {
-                val archive = archiveFor(archiveId)
+                handle = acquireArchive(archiveId)
                 val outputFile = destinationFile(destinationUri)
                 destination = outputFile
                 outputFile.parentFile?.mkdirs()
                 var written = 0L
-                ZipFile(archive).use { zip ->
+                ZipFile(handle.file).use { zip ->
                     val entry = entryFor(zip, entryName)
                     require(!entry.isDirectory) { "Cannot extract directory: $entryName" }
                     zip.getInputStream(entry).use { input ->
                         FileOutputStream(outputFile).use { output ->
                             written =
                                 copyEntryAndVerifyCrc(input, output, entry) {
-                                    cancelledExtractions.contains(operationId)
+                                    isCancelled(operationId)
                                 }
                         }
                     }
@@ -170,9 +244,10 @@ class CantoArchiveModule(
                 val code = if (error is CancellationException) "CANTO_ARCHIVE_CANCELLED" else "CANTO_ARCHIVE_EXTRACT"
                 promise.reject(code, error.message, error)
             } finally {
-                cancelledExtractions.remove(operationId)
+                handle?.let { releaseArchive(it) }
+                clearCancellation(operationId)
             }
-        }.start()
+        }
     }
 
     @ReactMethod
@@ -180,7 +255,9 @@ class CantoArchiveModule(
         operationId: String,
         promise: Promise,
     ) {
-        cancelledExtractions.add(operationId)
+        synchronized(cancelledLock) {
+            cancelledExtractions.add(operationId)
+        }
         promise.resolve(null)
     }
 
@@ -190,7 +267,19 @@ class CantoArchiveModule(
         promise: Promise,
     ) {
         try {
-            archives.remove(archiveId)?.delete()
+            val handle = archives.remove(archiveId)
+            if (handle != null) {
+                var shouldDelete = false
+                synchronized(handle) {
+                    handle.closed = true
+                    if (handle.activeOps == 0) {
+                        shouldDelete = true
+                    }
+                }
+                if (shouldDelete) {
+                    handle.file.delete()
+                }
+            }
             promise.resolve(null)
         } catch (error: Exception) {
             promise.reject("CANTO_ARCHIVE_CLOSE", error.message, error)
@@ -208,10 +297,6 @@ class CantoArchiveModule(
             promise.reject("CANTO_ARCHIVE_SPACE", error.message, error)
         }
     }
-
-    private fun archiveFor(id: String): File =
-        archives[id]
-            ?: throw IllegalArgumentException("Archive handle is no longer available")
 
     private fun entryFor(
         zip: ZipFile,
@@ -256,20 +341,29 @@ class CantoArchiveModule(
         context.contentResolver
             .query(
                 uri,
-                arrayOf(OpenableColumns.SIZE, DocumentsContract.Document.COLUMN_LAST_MODIFIED),
+                arrayOf(
+                    OpenableColumns.SIZE,
+                    OpenableColumns.DISPLAY_NAME,
+                    DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+                ),
                 null,
                 null,
                 null,
             )?.use { cursor ->
                 if (cursor.moveToFirst()) {
                     val sizeIndex = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
                     val modifiedIndex = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
                     val size = if (sizeIndex >= 0 && !cursor.isNull(sizeIndex)) cursor.getLong(sizeIndex) else -1L
                     val modified = if (modifiedIndex >= 0 && !cursor.isNull(modifiedIndex)) cursor.getLong(modifiedIndex) else -1L
+                    val displayName = if (nameIndex >= 0 && !cursor.isNull(nameIndex)) cursor.getString(nameIndex) else ""
                     if (size >= 0) return "$size:$modified"
+                    // Some SAF providers (cloud documents / virtual streams) report unknown size (-1).
+                    if (modified >= 0) return "unknown:$modified:$displayName"
+                    if (displayName.isNotEmpty()) return "unknown:-1:$displayName"
                 }
             }
-        throw IllegalArgumentException("Backup file fingerprint is unavailable")
+        return "uri:${uri.toString().hashCode()}"
     }
 
     private fun destinationFile(value: String): File {
@@ -296,6 +390,7 @@ class CantoArchiveModule(
     private fun copyBounded(
         input: InputStream,
         output: FileOutputStream,
+        maxBytes: Long,
         isCancelled: () -> Boolean,
     ): Long {
         val buffer = ByteArray(COPY_BUFFER_BYTES)
@@ -304,8 +399,11 @@ class CantoArchiveModule(
             if (isCancelled()) throw CancellationException("ZIP archive copy cancelled")
             val read = input.read(buffer)
             if (read < 0) break
-            output.write(buffer, 0, read)
             written += read
+            if (written > maxBytes || written < 0) {
+                throw IllegalArgumentException("Backup archive exceeds maximum size limit")
+            }
+            output.write(buffer, 0, read)
         }
         return written
     }
@@ -324,6 +422,7 @@ class CantoArchiveModule(
             crc.update(result, offset, read)
             offset += read
         }
+        require(input.read() == -1) { "ZIP text entry exceeded declared size: ${entry.name}" }
         require(crc.value == entry.crc) { "ZIP entry CRC mismatch: ${entry.name}" }
         return result
     }
@@ -341,9 +440,12 @@ class CantoArchiveModule(
             if (isCancelled()) throw CancellationException("ZIP entry extraction cancelled")
             val read = input.read(buffer)
             if (read < 0) break
+            written += read
+            if (written > entry.size || written > MAX_ARCHIVE_UNCOMPRESSED_BYTES || written < 0) {
+                throw IllegalArgumentException("ZIP entry exceeded declared size: ${entry.name}")
+            }
             output.write(buffer, 0, read)
             crc.update(buffer, 0, read)
-            written += read
         }
         require(written == entry.size) { "Truncated ZIP entry: ${entry.name}" }
         require(crc.value == entry.crc) { "ZIP entry CRC mismatch: ${entry.name}" }
@@ -357,9 +459,14 @@ class CantoArchiveModule(
         require(entry.method == ZipEntry.STORED || entry.method == ZipEntry.DEFLATED) {
             "Unsupported ZIP compression method: ${entry.name}"
         }
-        if (!entry.isDirectory && entry.compressedSize > 0) {
-            require(entry.size / entry.compressedSize <= MAX_COMPRESSION_RATIO) {
-                "ZIP entry compression ratio exceeds limit: ${entry.name}"
+        if (!entry.isDirectory) {
+            if (entry.compressedSize == 0L && entry.size > 0L) {
+                throw IllegalArgumentException("ZIP entry compression ratio exceeds limit: ${entry.name}")
+            }
+            if (entry.compressedSize > 0L) {
+                require(entry.size / entry.compressedSize <= MAX_COMPRESSION_RATIO) {
+                    "ZIP entry compression ratio exceeds limit: ${entry.name}"
+                }
             }
         }
     }
@@ -368,7 +475,9 @@ class CantoArchiveModule(
         const val COPY_BUFFER_BYTES = 64 * 1024
         const val MAX_TEXT_ENTRY_BYTES = 4L * 1024 * 1024
         const val MAX_ARCHIVE_ENTRIES = 10_000
+        const val MAX_ARCHIVE_COMPRESSED_BYTES = 2L * 1024 * 1024 * 1024
         const val MAX_ARCHIVE_UNCOMPRESSED_BYTES = 2L * 1024 * 1024 * 1024
-        const val MAX_COMPRESSION_RATIO = 10_000L
+        const val MAX_COMPRESSION_RATIO = 200L
+        const val MAX_CANCELLED_EXTRACTIONS = 1024
     }
 }

@@ -4,6 +4,7 @@ import { useTheme } from '@/hooks/useTheme';
 import { useI18n } from '@/hooks/useI18n';
 import { type LangCode, langCodes, langNativeNames } from '@/i18n/dictionaries';
 import { webModalContent } from '@/styles/web';
+import { PrivacyShield } from '@/components/common/PrivacyShield';
 
 interface LanguagePickerModalProps {
   visible: boolean;
@@ -94,6 +95,7 @@ export function LanguagePickerModal({ visible, onClose }: LanguagePickerModalPro
           </Pressable>
         </View>
       </View>
+      <PrivacyShield />
     </Modal>
   );
 }

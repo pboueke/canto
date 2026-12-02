@@ -1,12 +1,21 @@
 import React from 'react';
 import { FlatList } from 'react-native';
-import { act, render } from '@testing-library/react-native';
+import { act, fireEvent, render } from '@testing-library/react-native';
 
 const mockUseJournalOverview = jest.fn();
 const mockCalendarLockListeners: (() => void)[] = [];
 
+const mockDismissAll = jest.fn();
+const mockPush = jest.fn();
+let mockCanDismiss = false;
+const mockAutoLockListeners: (() => void)[] = [];
 jest.mock('expo-router', () => ({
-  router: { replace: jest.fn(), dismissAll: jest.fn(), push: jest.fn() },
+  router: {
+    replace: jest.fn(),
+    dismissAll: (...args: unknown[]) => mockDismissAll(...args),
+    canDismiss: () => mockCanDismiss,
+    push: (...args: unknown[]) => mockPush(...args),
+  },
   useLocalSearchParams: () => ({ id: 'j1' }),
 }));
 jest.mock('react-native-safe-area-context', () => ({
@@ -39,6 +48,10 @@ jest.mock('@/contexts/JournalKeyContext', () => ({
       mockCalendarLockListeners.push(listener);
       return () => undefined;
     },
+    onAutoLock: (listener: () => void) => {
+      mockAutoLockListeners.push(listener);
+      return () => undefined;
+    },
   }),
 }));
 jest.mock('@/contexts/CalendarScrollContext', () => ({
@@ -48,7 +61,14 @@ jest.mock('@/contexts/FontPrefsContext', () => ({ useFontPrefs: () => ({}) }));
 jest.mock('@/lib/font', () => ({ applyFontPrefs: (theme: unknown) => theme }));
 jest.mock('@/styles/themes', () => ({ themes: {} }));
 jest.mock('@/components/journal/CalendarHeader', () => ({ CalendarHeader: () => null }));
-jest.mock('@/components/journal/AnniversaryRow', () => ({ AnniversaryRow: () => null }));
+jest.mock('@/components/journal/AnniversaryRow', () => {
+  const React = require('react');
+  const { Pressable } = require('react-native');
+  return {
+    AnniversaryRow: ({ onPress }: { onPress: () => void }) =>
+      React.createElement(Pressable, { testID: 'anniversary', onPress }),
+  };
+});
 jest.mock('@/components/journal/MonthPreview', () => ({ MonthPreview: () => null }));
 jest.mock('@/components/common/LockedPlaceholder', () => {
   const React = require('react');
@@ -107,5 +127,36 @@ describe('JournalCalendarScreen', () => {
     });
     expect(getByTestId('journal-locked')).toBeTruthy();
     expect(UNSAFE_queryByType(FlatList)).toBeNull();
+  });
+
+  it('only dismisses the stack when there is something to dismiss (Low)', () => {
+    mockCanDismiss = false;
+    const screen = render(<JournalCalendarScreen />);
+    fireEvent.press(screen.getByTestId('anniversary'));
+    expect(mockDismissAll).not.toHaveBeenCalled();
+    expect(mockPush).toHaveBeenCalledWith('/journal/j1?anniversary=1');
+
+    mockCanDismiss = true;
+    fireEvent.press(screen.getByTestId('anniversary'));
+    expect(mockDismissAll).toHaveBeenCalledTimes(1);
+  });
+
+  it('cancels pending scroll timers on unmount and hides content on auto-lock (Low)', () => {
+    jest.useFakeTimers();
+    try {
+      const scrollToIndex = jest.fn();
+      const screen = render(<JournalCalendarScreen />);
+      const list = screen.UNSAFE_getByType(FlatList);
+      (list.instance as unknown as { scrollToIndex: jest.Mock }).scrollToIndex = scrollToIndex;
+      act(() => list.props.onScrollToIndexFailed({ index: 2 }));
+      act(() => {
+        for (const listener of mockAutoLockListeners) listener();
+      });
+      expect(screen.getByTestId('journal-locked')).toBeTruthy();
+      screen.unmount();
+      expect(jest.getTimerCount()).toBe(0);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });

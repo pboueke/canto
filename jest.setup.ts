@@ -47,6 +47,7 @@ const mockSecureStoreData: Record<string, string> = {};
 let mockSecureStoreRequireAuthFail = false;
 
 jest.mock('expo-secure-store', () => ({
+  WHEN_UNLOCKED_THIS_DEVICE_ONLY: 'WHEN_UNLOCKED_THIS_DEVICE_ONLY',
   getItemAsync: jest.fn(async (key: string, opts?: { requireAuthentication?: boolean }) => {
     if (opts?.requireAuthentication && mockSecureStoreRequireAuthFail) {
       throw new Error('Biometric authentication failed');

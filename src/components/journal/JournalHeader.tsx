@@ -3,6 +3,7 @@ import { Animated, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Feather } from '@expo/vector-icons';
 import { useTheme } from '@/hooks/useTheme';
+import { useI18n } from '@/hooks/useI18n';
 import { BackButton } from '@/components/common/BackButton';
 import type { Journal } from 'canto-data';
 import type { SyncStatus } from '@/lib/sync/manager';
@@ -98,6 +99,7 @@ export function JournalHeader({
   hasAnniversaries = false,
 }: JournalHeaderProps) {
   const { theme } = useTheme();
+  const { t } = useI18n();
   const insets = useSafeAreaInsets();
 
   return (
@@ -133,7 +135,12 @@ export function JournalHeader({
       </Text>
       <View style={styles.actions}>
         {onPressCalendar && (
-          <Pressable onPress={onPressCalendar} style={styles.actionButton}>
+          <Pressable
+            onPress={onPressCalendar}
+            style={styles.actionButton}
+            accessibilityRole="button"
+            accessibilityLabel={t.a11y.calendarView}
+          >
             <View>
               <Feather name="calendar" size={20} color={theme.colors.text} />
               {hasAnniversaries && (
@@ -142,7 +149,12 @@ export function JournalHeader({
             </View>
           </Pressable>
         )}
-        <Pressable onPress={onPressSync} style={styles.actionButton}>
+        <Pressable
+          onPress={onPressSync}
+          style={styles.actionButton}
+          accessibilityRole="button"
+          accessibilityLabel={t.a11y.syncJournal}
+        >
           <View>
             <Feather
               name="cloud"
@@ -156,10 +168,20 @@ export function JournalHeader({
             />
           </View>
         </Pressable>
-        <Pressable onPress={onPressExport} style={styles.actionButton}>
+        <Pressable
+          onPress={onPressExport}
+          style={styles.actionButton}
+          accessibilityRole="button"
+          accessibilityLabel={t.a11y.exportJournal}
+        >
           <Feather name="archive" size={20} color={theme.colors.text} />
         </Pressable>
-        <Pressable onPress={onPressSettings} style={styles.actionButton}>
+        <Pressable
+          onPress={onPressSettings}
+          style={styles.actionButton}
+          accessibilityRole="button"
+          accessibilityLabel={t.a11y.journalSettings}
+        >
           <Feather name="settings" size={20} color={theme.colors.text} />
         </Pressable>
       </View>

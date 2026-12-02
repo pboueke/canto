@@ -121,6 +121,17 @@ export const KDF_PRESETS = [
 
 export const DEFAULT_KDF_ITERATIONS = 50_000;
 
+/**
+ * Iterations for a local or synced journal record that stores none: every
+ * password-less journal and every journal whose password was removed. Since
+ * 0.18.3 these keys have been derived at DEFAULT_KDF_ITERATIONS, so changing
+ * this fallback makes those journals unreadable. LEGACY_KDF_ITERATIONS applies
+ * only to backup manifests.
+ */
+export function journalKdfIterations(iterations: number | undefined): number {
+  return iterations ?? DEFAULT_KDF_ITERATIONS;
+}
+
 export function createPasswordEncryption(
   iterations = LEGACY_KDF_ITERATIONS,
 ): PasswordEncryptionProvider {

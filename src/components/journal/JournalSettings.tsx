@@ -24,18 +24,27 @@ import {
   tryLoadJournal,
   verifyJournalKey,
 } from '@/hooks/useStorage';
-import { deriveKey, DEFAULT_KDF_ITERATIONS } from '@/lib/encryption/password';
+import { deriveKey, DEFAULT_KDF_ITERATIONS, journalKdfIterations } from '@/lib/encryption/password';
+import { createUnlockRateLimiter } from '@/lib/encryption/ratelimit';
 import { base64ToUint8, releaseAndZeroAesKey } from '@/lib/encryption/utils';
 import { useJournalKeys } from '@/contexts/JournalKeyContext';
+import { useDismissOnBack } from '@/hooks/useDismissOnBack';
 import { useSyncManager } from '@/contexts/SyncManagerContext';
 import { IconPicker } from '@/components/common/IconPicker';
 import { ThemePickerModal } from '@/components/home/ThemePickerModal';
 import { ConfirmDeleteModal } from './ConfirmDeleteModal';
 import { ChangePasswordModal, type ReencryptionProgress } from './ChangePasswordModal';
 import { RecoverPagesModal } from './RecoverPagesModal';
-import { isBiometricAvailable } from '@/lib/biometric';
+import {
+  authenticateBiometric,
+  clearBiometricKey,
+  isBiometricAvailable,
+  storeBiometricKey,
+} from '@/lib/biometric';
 import type { ReencryptionResult } from '@/lib/storage/types';
-import { type ThemeName, themes } from '@/styles/themes';
+import { type ThemeName, themes, getContrastText, THEME_DISPLAY_NAMES } from '@/styles/themes';
+import { localeFor } from '@/i18n/locale';
+import { notify } from '@/lib/dialogs';
 import type { JournalContent, JournalSettings as JournalSettingsType } from 'canto-data';
 import { webModalContent } from '@/styles/web';
 import { PrivacyShield } from '@/components/common/PrivacyShield';
@@ -59,7 +68,7 @@ export function JournalSettings({
   onJournalChanged,
 }: JournalSettingsProps) {
   const { theme } = useTheme();
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const insets = useSafeAreaInsets();
   const { deleteJournal } = useDeleteJournal();
   const { saveJournalMetadata } = useSaveJournal();
@@ -85,7 +94,20 @@ export function JournalSettings({
     isBiometricAvailable().then(setBiometricSupported);
   }, []);
 
-  const createdDate = new Date(journal.date).toLocaleDateString();
+  // Settings replaces the journal screen rather than opening as a Modal, so
+  // Android Back (Escape on web) would otherwise leave the whole journal. While
+  // a dialog is open on top, it handles Back/Escape itself.
+  const dialogOpen =
+    showDeleteModal ||
+    showRecoverModal ||
+    showPasswordModal ||
+    showIconPicker ||
+    showThemePicker ||
+    passwordProgress !== null ||
+    passwordResult !== null;
+  useDismissOnBack(!dialogOpen, onClose);
+
+  const createdDate = new Date(journal.date).toLocaleDateString(localeFor(lang));
 
   const sortLabel = (sort: SortOrder) => {
     switch (sort) {
@@ -98,15 +120,26 @@ export function JournalSettings({
     }
   };
 
+  const reportError = useCallback(
+    (err: unknown) => notify(t.common.error, err instanceof Error ? err.message : String(err)),
+    [t],
+  );
+
   const updateSetting = useCallback(
     async <K extends keyof JournalSettingsType>(key: K, value: JournalSettingsType[K]) => {
+      const previous = settings;
       const updated = { ...settings, [key]: value };
       setSettings(updated);
-      const updatedJournal = { ...journal, settings: updated };
-      await saveJournalMetadata(updatedJournal, derivedKey ?? undefined);
-      onJournalChanged();
+      try {
+        await saveJournalMetadata({ ...journal, settings: updated }, derivedKey ?? undefined);
+        onJournalChanged();
+      } catch (err) {
+        // The toggle must reflect what is actually stored.
+        setSettings(previous);
+        reportError(err);
+      }
     },
-    [settings, journal, derivedKey, saveJournalMetadata, onJournalChanged],
+    [settings, journal, derivedKey, saveJournalMetadata, onJournalChanged, reportError],
   );
 
   const toggleSort = useCallback(() => {
@@ -118,11 +151,14 @@ export function JournalSettings({
   const handleIconChange = useCallback(
     async (icon: string) => {
       setShowIconPicker(false);
-      const updated = { ...journal, icon };
-      await saveJournalMetadata(updated, derivedKey ?? undefined);
-      onJournalChanged();
+      try {
+        await saveJournalMetadata({ ...journal, icon }, derivedKey ?? undefined);
+        onJournalChanged();
+      } catch (err) {
+        reportError(err);
+      }
     },
-    [journal, derivedKey, saveJournalMetadata, onJournalChanged],
+    [journal, derivedKey, saveJournalMetadata, onJournalChanged, reportError],
   );
 
   const handleNameChange = useCallback(async () => {
@@ -132,26 +168,52 @@ export function JournalSettings({
       return;
     }
     setSaving(true);
-    const updated = { ...journal, title: trimmed };
-    await saveJournalMetadata(updated, derivedKey ?? undefined);
-    onJournalChanged();
-    setSaving(false);
-    setShowNameInput(false);
-  }, [newName, journal, derivedKey, saveJournalMetadata, onJournalChanged]);
+    try {
+      await saveJournalMetadata({ ...journal, title: trimmed }, derivedKey ?? undefined);
+      onJournalChanged();
+      setShowNameInput(false);
+    } catch (err) {
+      // Keep the dialog open with the typed name so the user can retry.
+      reportError(err);
+    } finally {
+      setSaving(false);
+    }
+  }, [newName, journal, derivedKey, saveJournalMetadata, onJournalChanged, reportError]);
 
   const handleDelete = useCallback(
     async (password?: string) => {
       setDeleteError(null);
-      if (journal.secure && password && journal.salt) {
-        try {
-          await deriveAndCache(journal.id, password, journal.salt, journal.kdfIterations);
-        } catch {
+      if (journal.secure) {
+        if (!password || !journal.salt) {
           setDeleteError(t.home.wrongPassword);
           return;
         }
+        const limiter = createUnlockRateLimiter(journal.id);
+        if (!(await limiter.attempt())) {
+          setDeleteError(t.home.tooManyAttempts);
+          return;
+        }
+        const trialKey = await deriveKey(
+          password,
+          base64ToUint8(journal.salt),
+          journalKdfIterations(journal.kdfIterations),
+        );
+        let verdict: Awaited<ReturnType<typeof verifyJournalKey>>;
+        try {
+          verdict = await verifyJournalKey(journal.id, trialKey);
+        } finally {
+          releaseAndZeroAesKey(trialKey);
+        }
+        if (verdict !== 'valid') {
+          setDeleteError(t.home.wrongPassword);
+          return;
+        }
+        await limiter.reset();
       }
       try {
+        manager?.cancelSync(journal.id);
         clearKey(journal.id);
+        await clearBiometricKey(journal.id);
         await deleteJournal(journal.id);
         // Clear sync state (lastSync, lastRemoteSalt) so a later recreate/re-import
         // doesn't inherit stale data.
@@ -164,7 +226,7 @@ export function JournalSettings({
         setDeleteError(err instanceof Error ? err.message : String(err));
       }
     },
-    [journal, deleteJournal, clearKey, deriveAndCache, manager, t],
+    [journal, deleteJournal, clearKey, manager, t],
   );
 
   const handleChangePassword = useCallback(
@@ -175,6 +237,9 @@ export function JournalSettings({
       // unchanged by JournalKeyProvider.
       touchActivity();
       const activityTimer = setInterval(touchActivity, 10_000);
+      let oldKeyCopy: Uint8Array | undefined;
+      let newKey: Uint8Array | undefined;
+      let newKeyCommitted = false;
       try {
         setPasswordError('');
         setPasswordResult(null);
@@ -182,8 +247,6 @@ export function JournalSettings({
 
         const encryption = getEncryptionService();
         const store = await getLocalStore();
-        let newKey: Uint8Array | undefined;
-        let newSalt: string = journal.salt;
 
         // Encrypted unsaved drafts are tied to the current password; refuse
         // rather than lose them. The user saves or discards them first.
@@ -194,11 +257,16 @@ export function JournalSettings({
         // Step 1: Verify the current password with a trial key that is never
         // cached, so a wrong password can't replace the working key.
         // (PBKDF2 always succeeds regardless of password — must actually try to decrypt)
-        if (journal.secure && currentPwd && journal.salt) {
+        if (journal.secure) {
+          if (!currentPwd || !journal.salt) throw new Error(t.home.wrongPassword);
+          const limiter = createUnlockRateLimiter(journal.id);
+          if (!(await limiter.attempt())) {
+            throw new Error(t.home.tooManyAttempts);
+          }
           const trialKey = await deriveKey(
             currentPwd,
             base64ToUint8(journal.salt),
-            journal.kdfIterations ?? DEFAULT_KDF_ITERATIONS,
+            journalKdfIterations(journal.kdfIterations),
           );
           let verdict: Awaited<ReturnType<typeof verifyJournalKey>>;
           try {
@@ -207,20 +275,30 @@ export function JournalSettings({
             releaseAndZeroAesKey(trialKey);
           }
           if (verdict !== 'valid') throw new Error(t.home.wrongPassword);
+          await limiter.reset();
         }
 
-        // Step 2: Generate new key if new password provided
+        // Step 2: Always rotate salt on any password change (add, change, or removal)
+        // so remote sync reliably distinguishes key transitions across devices.
+        const saltBytes = encryption.generateSalt();
+        const binary = Array.from(saltBytes, (b) => String.fromCharCode(b)).join('');
+        const newSalt = btoa(binary);
+
+        // Derive the new key locally WITHOUT caching it yet — caching before
+        // reencryptJournal would let an auto-lock zero it in place mid-loop.
         if (newPwd) {
-          const saltBytes = encryption.generateSalt();
-          const binary = Array.from(saltBytes, (b) => String.fromCharCode(b)).join('');
-          newSalt = btoa(binary);
-          newKey = await deriveAndCache(journal.id, newPwd, newSalt, kdfIterations);
+          newKey = await deriveKey(newPwd, saltBytes, kdfIterations ?? DEFAULT_KDF_ITERATIONS);
+        }
+
+        // Clone oldKey into a private buffer so a concurrent lock cannot zero it mid-read.
+        if (derivedKey) {
+          oldKeyCopy = new Uint8Array(derivedKey);
         }
 
         // Step 3: Build updated journal
         // Password rotation is an explicitly confirmed, full-data operation.
         // Settings itself opens from metadata + catalog without this scan.
-        const fullJournal = await tryLoadJournal(journal.id, derivedKey ?? undefined);
+        const fullJournal = await tryLoadJournal(journal.id, oldKeyCopy);
         if (!fullJournal) throw new Error(t.sync.syncError);
         const updatedJournal: JournalContent = {
           ...fullJournal,
@@ -230,12 +308,14 @@ export function JournalSettings({
           settings: { ...fullJournal.settings },
         };
 
-        // Step 4: Re-encrypt with progress
+        // Step 4: Re-encrypt with progress (cancel any active sync first so it
+        // never races a key transition).
+        manager?.cancelSync(journal.id);
         let result: ReencryptionResult;
         try {
           result = await store.reencryptJournal(
             updatedJournal,
-            derivedKey ?? undefined,
+            oldKeyCopy,
             newKey,
             (current, total) => {
               setPasswordProgress({
@@ -248,12 +328,6 @@ export function JournalSettings({
             },
           );
         } catch (err) {
-          // Restore the original key so user can still access their data
-          if (derivedKey) {
-            setKey(journal.id, derivedKey);
-          } else {
-            clearKey(journal.id);
-          }
           setPasswordProgress(null);
           throw new Error(
             `Re-encryption failed: ${err instanceof Error ? err.message : String(err)}. ` +
@@ -261,9 +335,36 @@ export function JournalSettings({
           );
         }
 
-        // Step 5: Update key cache
-        if (!newPwd) {
-          clearKey(journal.id);
+        // Step 5: Commit the new key to JournalKeyContext only AFTER storage
+        // re-encryption succeeded. When removing a password, derive and cache
+        // the empty-password sync key without firing onJournalLocked so
+        // JournalScreen keeps ChangePasswordModal mounted to show results and
+        // skippedAttachments.
+        // The data is now under the new key: commit it before any optional
+        // step, so a biometric failure can never leave the old key cached.
+        if (newPwd && newKey) {
+          setKey(journal.id, newKey);
+          newKeyCommitted = true;
+          if (journal.biometric) {
+            try {
+              await storeBiometricKey(journal.id, newKey);
+            } catch (err) {
+              console.warn(
+                '[Canto] Biometric unlock key could not be updated:',
+                err instanceof Error ? err.name : err,
+              );
+            }
+          }
+        } else {
+          await deriveAndCache(journal.id, '', newSalt, undefined);
+          try {
+            await clearBiometricKey(journal.id);
+          } catch (err) {
+            console.warn(
+              '[Canto] Biometric unlock key could not be cleared:',
+              err instanceof Error ? err.name : err,
+            );
+          }
         }
 
         setPasswordProgress(null);
@@ -272,9 +373,11 @@ export function JournalSettings({
         return result;
       } finally {
         clearInterval(activityTimer);
+        if (oldKeyCopy) releaseAndZeroAesKey(oldKeyCopy);
+        if (newKey && !newKeyCommitted) releaseAndZeroAesKey(newKey);
       }
     },
-    [journal, derivedKey, deriveAndCache, setKey, clearKey, touchActivity, onJournalChanged, t],
+    [journal, derivedKey, deriveAndCache, setKey, manager, touchActivity, onJournalChanged, t],
   );
 
   const renderToggle = (
@@ -291,6 +394,7 @@ export function JournalSettings({
         {label}
       </Text>
       <Switch
+        accessibilityLabel={label}
         value={settings[key]}
         onValueChange={(val) => updateSetting(key, val)}
         trackColor={{ false: theme.colors.border, true: theme.colors.primary }}
@@ -307,7 +411,12 @@ export function JournalSettings({
           { borderBottomColor: theme.colors.border, paddingTop: insets.top + 12 },
         ]}
       >
-        <Pressable onPress={onClose} style={styles.backBtn}>
+        <Pressable
+          onPress={onClose}
+          style={styles.backBtn}
+          accessibilityRole="button"
+          accessibilityLabel={t.common.back}
+        >
           <Feather name="arrow-left" size={22} color={theme.colors.text} />
         </Pressable>
         <Text
@@ -429,7 +538,7 @@ export function JournalSettings({
               ]}
             >
               {settings.themeOverride && settings.themeOverride in themes
-                ? settings.themeOverride.charAt(0).toUpperCase() + settings.themeOverride.slice(1)
+                ? THEME_DISPLAY_NAMES[settings.themeOverride as ThemeName]
                 : t.journalSettings.useGlobalTheme}
             </Text>
           </Pressable>
@@ -490,8 +599,17 @@ export function JournalSettings({
                 {t.home.biometricLock}
               </Text>
               <Switch
+                accessibilityLabel={t.home.biometricLock}
                 value={!!journal.biometric}
                 onValueChange={async (val) => {
+                  // Require biometric re-authentication before disabling or enabling
+                  const authenticated = await authenticateBiometric(t.home.biometricReason);
+                  if (!authenticated) return;
+                  if (val && journal.secure && derivedKey) {
+                    await storeBiometricKey(journal.id, derivedKey);
+                  } else if (!val) {
+                    await clearBiometricKey(journal.id);
+                  }
                   const updated = { ...journal, biometric: val };
                   await saveJournalMetadata(updated, derivedKey ?? undefined);
                   onJournalChanged();
@@ -539,6 +657,7 @@ export function JournalSettings({
                   {t.sync.autoSync}
                 </Text>
                 <Switch
+                  accessibilityLabel={t.sync.autoSync}
                   value={settings.autoSync}
                   onValueChange={(val) => updateSetting('autoSync', val)}
                   trackColor={{ false: theme.colors.border, true: theme.colors.primary }}
@@ -619,7 +738,12 @@ export function JournalSettings({
       </ScrollView>
 
       {/* Icon picker modal */}
-      <Modal visible={showIconPicker} animationType="slide" transparent>
+      <Modal
+        visible={showIconPicker}
+        animationType="slide"
+        transparent
+        onRequestClose={() => setShowIconPicker(false)}
+      >
         <View style={styles.modalOverlay}>
           <View style={[styles.modalContent, { backgroundColor: theme.colors.background }]}>
             <View style={styles.modalHeader}>
@@ -631,7 +755,11 @@ export function JournalSettings({
               >
                 {t.journalSettings.changeIcon}
               </Text>
-              <Pressable onPress={() => setShowIconPicker(false)}>
+              <Pressable
+                onPress={() => setShowIconPicker(false)}
+                accessibilityRole="button"
+                accessibilityLabel={t.common.close}
+              >
                 <Feather name="x" size={22} color={theme.colors.text} />
               </Pressable>
             </View>
@@ -644,7 +772,12 @@ export function JournalSettings({
       </Modal>
 
       {/* Name change modal */}
-      <Modal visible={showNameInput} animationType="fade" transparent>
+      <Modal
+        visible={showNameInput}
+        animationType="fade"
+        transparent
+        onRequestClose={() => setShowNameInput(false)}
+      >
         <View style={styles.modalOverlay}>
           <View
             style={[
@@ -697,10 +830,19 @@ export function JournalSettings({
                 disabled={saving}
               >
                 {saving ? (
-                  <ActivityIndicator size="small" color="#fff" />
+                  <ActivityIndicator
+                    size="small"
+                    color={getContrastText(theme.colors.buttonSubmit)}
+                  />
                 ) : (
                   <Text
-                    style={[styles.nameBtnText, { color: '#fff', fontFamily: theme.fonts.bold }]}
+                    style={[
+                      styles.nameBtnText,
+                      {
+                        color: getContrastText(theme.colors.buttonSubmit),
+                        fontFamily: theme.fonts.bold,
+                      },
+                    ]}
                   >
                     {t.common.save}
                   </Text>

@@ -33,7 +33,12 @@ export function releaseAndZeroAesKey(key: Uint8Array): void {
 function importAesKey(key: Uint8Array): Promise<AESEncryptionKey> {
   let imported = importedAesKeys.get(key);
   if (!imported) {
-    imported = AESEncryptionKey.import(key);
+    imported = AESEncryptionKey.import(key).catch((err) => {
+      if (importedAesKeys.get(key) === imported) {
+        importedAesKeys.delete(key);
+      }
+      throw err;
+    });
     importedAesKeys.set(key, imported);
   }
   return imported;
@@ -42,13 +47,22 @@ function importAesKey(key: Uint8Array): Promise<AESEncryptionKey> {
 /** Yield the JS thread so touch events and animations can be processed. */
 const yieldThread = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
 
+const LEGACY_ZERO_KEY = new Uint8Array(32);
+
+function assertNonZeroKey(key: Uint8Array): void {
+  if (key.length !== 32) throw new Error(`Invalid AES key: expected 32 bytes, got ${key.length}`);
+  if (!key.some((byte) => byte !== 0)) {
+    throw new Error('Invalid AES key: all-zero key rejected');
+  }
+}
+
 /**
  * Encrypt plaintext with AES-256-GCM.
  * Returns base64([12-byte nonce][ciphertext][16-byte GCM tag]).
  * A unique nonce is generated via CSPRNG for every call.
  */
 export async function aesGcmEncrypt(plaintext: string, key: Uint8Array): Promise<string> {
-  if (key.length !== 32) throw new Error(`Invalid AES key: expected 32 bytes, got ${key.length}`);
+  assertNonZeroKey(key);
   const aesKey = await importAesKey(key);
   const sealed = await aesEncryptAsync(textEncoder.encode(plaintext), aesKey);
   // Expo Crypto's Web `combined('base64')` encoder concatenates one character
@@ -64,7 +78,7 @@ export async function aesGcmEncrypt(plaintext: string, key: Uint8Array): Promise
  * Throws if authentication fails (tampered data).
  */
 export async function aesGcmDecrypt(ciphertext: string, key: Uint8Array): Promise<string> {
-  if (key.length !== 32) throw new Error(`Invalid AES key: expected 32 bytes, got ${key.length}`);
+  assertNonZeroKey(key);
   if (ciphertext.length < Math.ceil((NONCE_LENGTH + TAG_LENGTH) / 3) * 4) {
     throw new Error('Invalid ciphertext: too short');
   }
@@ -82,13 +96,29 @@ export async function aesGcmDecrypt(ciphertext: string, key: Uint8Array): Promis
 }
 
 /**
+ * Read-only decryption helper exclusively for recovering Canto <= 0.20.0
+ * records written under an auto-locked all-zero key. Never usable for writes.
+ */
+export async function aesGcmDecryptLegacyZeroKey(ciphertext: string): Promise<string> {
+  if (ciphertext.length < Math.ceil((NONCE_LENGTH + TAG_LENGTH) / 3) * 4) {
+    throw new Error('Invalid ciphertext: too short');
+  }
+  await yieldThread();
+  const sealed = AESSealedData.fromCombined(base64ToUint8(ciphertext));
+  const aesKey = await importAesKey(LEGACY_ZERO_KEY);
+  const result = await aesDecryptAsync(sealed, aesKey);
+  await yieldThread();
+  return textDecoder.decode(result);
+}
+
+/**
  * Encrypt plaintext with AES-256-GCM, returning raw bytes.
  * Returns Uint8Array([12-byte nonce][ciphertext][16-byte GCM tag]).
  * Use this for binary storage (e.g. ZIP files) to avoid base64/string
  * round-trips that can be corrupted by JSZip compression on Hermes.
  */
 export async function aesGcmEncryptBytes(plaintext: string, key: Uint8Array): Promise<Uint8Array> {
-  if (key.length !== 32) throw new Error(`Invalid AES key: expected 32 bytes, got ${key.length}`);
+  assertNonZeroKey(key);
   const aesKey = await importAesKey(key);
   const sealed = await aesEncryptAsync(textEncoder.encode(plaintext), aesKey);
   const combined = await sealed.combined();
@@ -101,7 +131,7 @@ export async function aesGcmEncryptBytes(plaintext: string, key: Uint8Array): Pr
  * Counterpart to aesGcmEncryptBytes — operates on Uint8Array directly.
  */
 export async function aesGcmDecryptBytes(data: Uint8Array, key: Uint8Array): Promise<string> {
-  if (key.length !== 32) throw new Error(`Invalid AES key: expected 32 bytes, got ${key.length}`);
+  assertNonZeroKey(key);
   if (data.length < NONCE_LENGTH + TAG_LENGTH) {
     throw new Error('Invalid ciphertext: too short');
   }
@@ -159,27 +189,38 @@ export function uint8ToBase64(bytes: Uint8Array): string {
 }
 
 export function base64ToUint8(base64: string): Uint8Array {
-  // Strip non-base64 characters (whitespace, BOM, null bytes) that
-  // Hermes's strict atob() rejects but JSZip decompression may introduce.
-  const str = base64.replace(/[^A-Za-z0-9+/=]/g, '');
+  // Strip only ASCII whitespace (newlines/spaces from PEM or line-wrapped payloads);
+  // reject any other non-base64 character instead of silently truncating.
+  const str = base64.replace(/[\r\n\t ]+/g, '');
+  if (str.length === 0) return new Uint8Array(0);
+  if (str.length % 4 !== 0) {
+    throw new Error('Invalid base64 length');
+  }
 
   let padding = 0;
   if (str.endsWith('==')) padding = 2;
   else if (str.endsWith('=')) padding = 1;
+
+  // Reject any '=' padding appearing before the trailing padding position
+  const firstPad = str.indexOf('=');
+  if (firstPad !== -1 && firstPad < str.length - padding) {
+    throw new Error('Invalid base64 padding');
+  }
 
   const outLen = (str.length * 3) / 4 - padding;
   const out = new Uint8Array(outLen);
 
   let j = 0;
   for (let i = 0; i < str.length; i += 4) {
-    const a = B64_LOOKUP[str.charCodeAt(i)];
-    const b = B64_LOOKUP[str.charCodeAt(i + 1)];
-    // Padding chars ('=') map to 255 in lookup — treat as 0 for decoding
-    const cChar = str.charCodeAt(i + 2);
-    const dChar = str.charCodeAt(i + 3);
-    const c = cChar === 61 /* '=' */ ? 0 : B64_LOOKUP[cChar];
-    const d = dChar === 61 /* '=' */ ? 0 : B64_LOOKUP[dChar];
-    // Detect invalid base64 characters (lookup returns 255 for unknown)
+    const aCode = str.charCodeAt(i);
+    const bCode = str.charCodeAt(i + 1);
+    const cCode = str.charCodeAt(i + 2);
+    const dCode = str.charCodeAt(i + 3);
+    const a = aCode < 128 ? B64_LOOKUP[aCode] : 255;
+    const b = bCode < 128 ? B64_LOOKUP[bCode] : 255;
+    const isLast = i + 4 === str.length;
+    const c = isLast && padding === 2 && cCode === 61 ? 0 : cCode < 128 ? B64_LOOKUP[cCode] : 255;
+    const d = isLast && padding >= 1 && dCode === 61 ? 0 : dCode < 128 ? B64_LOOKUP[dCode] : 255;
     if ((a | b | c | d) & 0x80) {
       throw new Error('Invalid base64 character in input');
     }

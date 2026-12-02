@@ -16,11 +16,13 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL v3" /></a>
-  <img src="https://img.shields.io/badge/version-0.21.0-green" alt="Version" />
+  <img src="https://img.shields.io/badge/version-0.21.8-green" alt="Version" />
   <img src="https://img.shields.io/badge/tests-1938%2F1938%20passed-brightgreen" alt="Tests" />
   <img src="https://img.shields.io/badge/coverage-99%25-brightgreen" alt="Coverage" />
   <img src="https://img.shields.io/badge/platforms-Android%20%7C%20Web-lightgrey" alt="Platforms" />
 </p>
+
+<p align="center"><sub>Coverage is measured for the non-UI modules (<code>src/lib</code>, <code>src/hooks</code>, <code>src/contexts</code>, …); <code>src/components</code> and <code>app</code> are excluded by <code>jest.config.js</code> and covered by component and screen tests.</sub></p>
 
 ## Features
 

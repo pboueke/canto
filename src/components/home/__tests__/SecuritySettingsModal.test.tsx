@@ -1,5 +1,5 @@
 import React from 'react';
-import { Alert, Switch } from 'react-native';
+import { Alert, Modal, Platform, Switch } from 'react-native';
 import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
 import { dictionaries } from '@/i18n/dictionaries';
 import {
@@ -119,5 +119,61 @@ describe('SecuritySettingsModal', () => {
     });
     expect(mockSetBlock).toHaveBeenCalledWith(false);
     expect(UNSAFE_getByType(Switch).props.value).toBe(false);
+  });
+
+  // Plan 21.7 item 9: on Android a Modal is its own window and copies the
+  // activity's FLAG_SECURE only when its dialog is created, so the open
+  // Security dialog stayed capturable after turning the setting on.
+  describe('re-securing the open dialog', () => {
+    const originalOS = Platform.OS;
+    const setOS = (os: string) =>
+      Object.defineProperty(Platform, 'OS', { configurable: true, get: () => os });
+    afterEach(() => setOS(originalOS));
+
+    it.each([true, false])(
+      'Android recreates the dialog after the policy is applied (block=%s)',
+      async (block) => {
+        setOS('android');
+        mockGetBlock.mockResolvedValue(!block);
+        let finish!: () => void;
+        mockSetBlock.mockImplementationOnce(
+          () => new Promise<void>((resolve) => (finish = resolve)),
+        );
+        const screen = render(<SecuritySettingsModal visible onClose={jest.fn()} />);
+        await waitFor(() => expect(screen.UNSAFE_getByType(Switch).props.value).toBe(!block));
+        const before = screen.UNSAFE_getByType(Modal);
+
+        await act(async () => {
+          screen.UNSAFE_getByType(Switch).props.onValueChange(block);
+        });
+        // Not before the activity flag changed: the new dialog copies it.
+        expect(screen.UNSAFE_getByType(Modal)).toBe(before);
+
+        await act(async () => finish());
+        const after = screen.UNSAFE_getByType(Modal);
+        expect(after).not.toBe(before);
+        expect(after.props.visible).toBe(true);
+        expect(screen.UNSAFE_getByType(Switch).props.value).toBe(block);
+      },
+    );
+
+    it('iOS keeps the same dialog (its capture policy is app-wide)', async () => {
+      setOS('ios');
+      const screen = render(<SecuritySettingsModal visible onClose={jest.fn()} />);
+      await waitFor(() => expect(mockGetBlock).toHaveBeenCalled());
+      const before = screen.UNSAFE_getByType(Modal);
+      await act(async () => {
+        screen.UNSAFE_getByType(Switch).props.onValueChange(true);
+      });
+      expect(screen.UNSAFE_getByType(Modal)).toBe(before);
+    });
+
+    it('web hides the toggle, so the dialog never needs re-securing', async () => {
+      setOS('web');
+      const screen = render(<SecuritySettingsModal visible onClose={jest.fn()} />);
+      await act(async () => {});
+      expect(screen.queryByText(t.security.blockScreenshots)).toBeNull();
+      expect(screen.UNSAFE_queryAllByType(Switch)).toHaveLength(0);
+    });
   });
 });

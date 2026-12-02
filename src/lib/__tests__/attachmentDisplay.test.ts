@@ -205,11 +205,11 @@ describe('attachment display materializer', () => {
     }
 
     scavengeAttachmentDisplayCache();
-    expect(mockDirectoryList).toHaveBeenCalledTimes(1);
+    expect(mockDirectoryList).toHaveBeenCalledTimes(2);
 
     mockDirectoryExists = false;
     scavengeAttachmentDisplayCache();
-    expect(mockDirectoryList).toHaveBeenCalledTimes(1);
+    expect(mockDirectoryList).toHaveBeenCalledTimes(2);
   });
 
   it('shares in-flight work and handles plain cache leases without encryption lifecycle state', async () => {

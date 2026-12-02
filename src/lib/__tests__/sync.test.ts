@@ -166,7 +166,12 @@ describe('SyncEngine', () => {
     const result = await engine.sync('journal-1', SYNC_KEY);
 
     expect(result.uploaded).toContain('p1');
-    expect(remote.uploadPage).toHaveBeenCalledWith('journal-1', 'p1', expect.any(String));
+    expect(remote.uploadPage).toHaveBeenCalledWith(
+      'journal-1',
+      'p1',
+      expect.any(String),
+      undefined,
+    );
   });
 
   it('merges an index entry published by another device immediately before its index write', async () => {
@@ -179,10 +184,14 @@ describe('SyncEngine', () => {
 
     await new SyncEngine(local, remote).sync('journal-1', SYNC_KEY);
 
-    expect(remote.uploadSyncIndex).toHaveBeenCalledWith('journal-1', {
-      p1: { modified: 1000 },
-      p2: { modified: 2000 },
-    });
+    expect(remote.uploadSyncIndex).toHaveBeenCalledWith(
+      'journal-1',
+      {
+        p1: { modified: 1000 },
+        p2: { modified: 2000 },
+      },
+      undefined,
+    );
   });
 
   it('downloads remote-only pages', async () => {
@@ -194,7 +203,8 @@ describe('SyncEngine', () => {
     const result = await engine.sync('journal-1', SYNC_KEY);
 
     expect(result.downloaded).toContain('p2');
-    expect(local.savePage).toHaveBeenCalledWith('journal-1', remotePage, SYNC_KEY, true);
+    // A non-secure journal stays device-encrypted only (M11).
+    expect(local.savePage).toHaveBeenCalledWith('journal-1', remotePage, undefined, true);
   });
 
   it('uploads locally newer pages', async () => {
@@ -207,7 +217,12 @@ describe('SyncEngine', () => {
     const result = await engine.sync('journal-1', SYNC_KEY);
 
     expect(result.uploaded).toContain('p1');
-    expect(remote.uploadPage).toHaveBeenCalledWith('journal-1', 'p1', expect.any(String));
+    expect(remote.uploadPage).toHaveBeenCalledWith(
+      'journal-1',
+      'p1',
+      expect.any(String),
+      undefined,
+    );
   });
 
   it('downloads remotely newer pages', async () => {
@@ -281,7 +296,11 @@ describe('SyncEngine', () => {
 
     expect(result.downloaded).toEqual(['changed']);
     expect(local.getJournal).not.toHaveBeenCalled();
-    expect(local.getPage).not.toHaveBeenCalled();
+    // Only the page being replaced is re-read, to prove it is unchanged since
+    // the snapshot before and after its download (H13).
+    expect(new Set((local.getPage as jest.Mock).mock.calls.map((call) => call[1]))).toEqual(
+      new Set(['changed']),
+    );
   });
 
   it('does not publish an index entry when a planned local page disappears', async () => {
@@ -294,7 +313,7 @@ describe('SyncEngine', () => {
 
     expect(result.uploaded).toEqual([]);
     expect(remote.uploadPage).not.toHaveBeenCalled();
-    expect(remote.uploadSyncIndex).toHaveBeenCalledWith('journal-1', {});
+    expect(remote.uploadSyncIndex).toHaveBeenCalledWith('journal-1', {}, undefined);
   });
 
   it('propagates local deletions to remote', async () => {
@@ -307,7 +326,7 @@ describe('SyncEngine', () => {
     const result = await engine.sync('journal-1', SYNC_KEY);
 
     expect(result.deleted).toContain('p1');
-    expect(remote.deletePage).toHaveBeenCalledWith('journal-1', 'p1');
+    expect(remote.deletePage).toHaveBeenCalledWith('journal-1', 'p1', undefined);
   });
 
   it('propagates remote deletions to local', async () => {
@@ -320,7 +339,7 @@ describe('SyncEngine', () => {
     const result = await engine.sync('journal-1', SYNC_KEY);
 
     expect(result.deleted).toContain('p1');
-    expect(local.deletePage).toHaveBeenCalledWith('journal-1', 'p1', SYNC_KEY);
+    expect(local.deletePage).toHaveBeenCalledWith('journal-1', 'p1', undefined);
   });
 
   it('does not upload deleted local-only pages', async () => {
@@ -372,9 +391,13 @@ describe('SyncEngine', () => {
     await new SyncEngine(local, remote).sync('journal-1', SYNC_KEY);
 
     expect(remote.uploadPage).not.toHaveBeenCalled();
-    expect(remote.uploadSyncIndex).toHaveBeenCalledWith('journal-1', {
-      p1: { modified: 1000, deleted: true },
-    });
+    expect(remote.uploadSyncIndex).toHaveBeenCalledWith(
+      'journal-1',
+      {
+        p1: { modified: 1000, deleted: true },
+      },
+      undefined,
+    );
   });
 
   it('does not probe a key-verification canary when the remote index has no matching page', async () => {
@@ -519,7 +542,7 @@ describe('SyncEngine', () => {
     expect(local.savePage).toHaveBeenCalledWith(
       'journal-1',
       expect.objectContaining({ files: [expect.objectContaining({ path: '/local/chunk-root' })] }),
-      SYNC_KEY,
+      undefined,
       true,
     );
   });
@@ -547,9 +570,9 @@ describe('SyncEngine', () => {
     });
     const warn = jest.spyOn(console, 'warn').mockImplementation();
 
-    const result = await new SyncEngine(local, remote).sync('journal-1', SYNC_KEY);
-
-    expect(result.downloaded).toEqual([]);
+    await expect(new SyncEngine(local, remote).sync('journal-1', SYNC_KEY)).rejects.toMatchObject({
+      name: 'SyncIncompleteError',
+    });
     expect(local.savePage).not.toHaveBeenCalled();
     warn.mockRestore();
   });
@@ -797,12 +820,13 @@ describe('SyncEngine', () => {
     remote.downloadAttachmentChunk = undefined;
 
     const warn = jest.spyOn(console, 'warn').mockImplementation();
-    const result = await new SyncEngine(local, remote).sync('journal-1', SYNC_KEY);
-    expect(result.downloaded).toEqual([]);
+    await expect(new SyncEngine(local, remote).sync('journal-1', SYNC_KEY)).rejects.toMatchObject({
+      name: 'SyncIncompleteError',
+    });
     expect(local.savePage).not.toHaveBeenCalled();
     expect(warn).toHaveBeenCalledWith(
       '[Sync] Failed to download page p1:',
-      expect.objectContaining({ message: 'Chunked attachment transfer is unavailable' }),
+      expect.stringContaining('Chunked attachment transfer is unavailable'),
     );
     warn.mockRestore();
   });
@@ -835,7 +859,7 @@ describe('SyncEngine', () => {
 
     it('passes derivedKey to local.savePage on download', async () => {
       const remotePage = makePage('p1', 1000);
-      const local = createMockLocalStore(makeJournal([]));
+      const local = createMockLocalStore({ ...makeJournal([]), secure: true });
       const remote = createMockRemoteStore(makeJournal([remotePage]));
       const key = new Uint8Array(32);
 
@@ -848,7 +872,7 @@ describe('SyncEngine', () => {
     it('passes derivedKey to local.deletePage on remote deletion', async () => {
       const localPage = makePage('p1', 1000, false);
       const remotePage = makePage('p1', 2000, true);
-      const local = createMockLocalStore(makeJournal([localPage]));
+      const local = createMockLocalStore({ ...makeJournal([localPage]), secure: true });
       const remote = createMockRemoteStore(makeJournal([remotePage]));
       const key = new Uint8Array(32);
 
@@ -907,12 +931,12 @@ describe('SyncEngine', () => {
 
       const consoleSpy = jest.spyOn(console, 'warn').mockImplementation();
       const engine = new SyncEngine(local, remote);
-      const result = await engine.sync('journal-1', SYNC_KEY);
-
-      expect(result.downloaded).toHaveLength(0);
+      await expect(engine.sync('journal-1', SYNC_KEY)).rejects.toMatchObject({
+        name: 'SyncIncompleteError',
+      });
       expect(consoleSpy).toHaveBeenCalledWith(
         expect.stringContaining('Failed to download page p1'),
-        expect.any(Error),
+        expect.any(String),
       );
       consoleSpy.mockRestore();
     });
@@ -925,12 +949,12 @@ describe('SyncEngine', () => {
 
       const consoleSpy = jest.spyOn(console, 'warn').mockImplementation();
       const engine = new SyncEngine(local, remote);
-      const result = await engine.sync('journal-1', SYNC_KEY);
-
-      expect(result.downloaded).toHaveLength(0);
+      await expect(engine.sync('journal-1', SYNC_KEY)).rejects.toMatchObject({
+        name: 'SyncIncompleteError',
+      });
       expect(consoleSpy).toHaveBeenCalledWith(
         expect.stringContaining('Failed to download page p1'),
-        expect.any(Error),
+        expect.any(String),
       );
       consoleSpy.mockRestore();
     });
@@ -987,13 +1011,18 @@ describe('SyncEngine', () => {
 
       await new SyncEngine(local, remote).sync('journal-1', SYNC_KEY);
 
-      expect(remote.uploadSyncIndex).toHaveBeenCalledWith('journal-1', {
-        p1: { modified: 1000 },
-      });
+      expect(remote.uploadSyncIndex).toHaveBeenCalledWith(
+        'journal-1',
+        {
+          p1: { modified: 1000 },
+        },
+        undefined,
+      );
       expect(remote.uploadPage).toHaveBeenCalledWith(
         'journal-1',
         'p1',
         expect.stringContaining('"modified":1000'),
+        undefined,
       );
     });
 
@@ -1006,9 +1035,13 @@ describe('SyncEngine', () => {
       const result = await new SyncEngine(local, remote).sync('journal-1', SYNC_KEY);
 
       expect(result.downloaded).toEqual([]);
-      expect(remote.uploadSyncIndex).toHaveBeenCalledWith('journal-1', {
-        p1: { modified: 3000 },
-      });
+      expect(remote.uploadSyncIndex).toHaveBeenCalledWith(
+        'journal-1',
+        {
+          p1: { modified: 3000 },
+        },
+        undefined,
+      );
       expect(local.savePage).not.toHaveBeenCalled();
     });
 
@@ -1022,11 +1055,19 @@ describe('SyncEngine', () => {
       );
       const consoleSpy = jest.spyOn(console, 'warn').mockImplementation();
 
-      await new SyncEngine(local, remote).sync('journal-1', SYNC_KEY);
+      await expect(new SyncEngine(local, remote).sync('journal-1', SYNC_KEY)).rejects.toMatchObject(
+        {
+          name: 'SyncIncompleteError',
+        },
+      );
 
-      expect(remote.uploadSyncIndex).toHaveBeenCalledWith('journal-1', {
-        p1: { modified: 3000 },
-      });
+      expect(remote.uploadSyncIndex).toHaveBeenCalledWith(
+        'journal-1',
+        {
+          p1: { modified: 3000 },
+        },
+        undefined,
+      );
       expect(local.savePage).not.toHaveBeenCalled();
       consoleSpy.mockRestore();
     });
@@ -1050,9 +1091,13 @@ describe('SyncEngine', () => {
 
       await new SyncEngine(local, remote).sync('journal-1', SYNC_KEY, undefined, 'b2xkLXNhbHQ=');
 
-      expect(remote.uploadSyncIndex).toHaveBeenCalledWith('journal-1', {
-        p1: { modified: 1000 },
-      });
+      expect(remote.uploadSyncIndex).toHaveBeenCalledWith(
+        'journal-1',
+        {
+          p1: { modified: 1000 },
+        },
+        undefined,
+      );
     });
   });
 
@@ -1081,6 +1126,7 @@ describe('SyncEngine', () => {
         'journal-1',
         '/local/img1.png',
         expect.any(String), // encrypted attachment data
+        undefined,
       );
     });
 
@@ -1094,7 +1140,12 @@ describe('SyncEngine', () => {
 
       await new SyncEngine(local, remote).sync('journal-1', SYNC_KEY);
 
-      expect(remote.uploadAttachment).toHaveBeenCalledWith('journal-1', 'legacy.png', 'base64data');
+      expect(remote.uploadAttachment).toHaveBeenCalledWith(
+        'journal-1',
+        'legacy.png',
+        'base64data',
+        undefined,
+      );
     });
 
     it('retains a sync cancellation raised while reading a local attachment', async () => {
@@ -1167,6 +1218,7 @@ describe('SyncEngine', () => {
         'journal-1',
         '/local/safe.png',
         'base64data',
+        undefined,
       );
     });
 
@@ -1439,7 +1491,12 @@ describe('SyncEngine', () => {
 
       expect(second.checkpointed).toBeUndefined();
       expect(localReads).toEqual([0, 1, 2]);
-      expect(remote.uploadPage).toHaveBeenCalledWith('journal-1', 'p1', expect.any(String));
+      expect(remote.uploadPage).toHaveBeenCalledWith(
+        'journal-1',
+        'p1',
+        expect.any(String),
+        undefined,
+      );
       expect(remote.uploadSyncIndex).toHaveBeenCalled();
     });
 
@@ -1474,9 +1531,13 @@ describe('SyncEngine', () => {
       );
 
       expect(result.checkpointed).toBeUndefined();
-      expect(remote.uploadSyncIndex).toHaveBeenCalledWith('journal-1', {
-        p1: { modified: 1000 },
-      });
+      expect(remote.uploadSyncIndex).toHaveBeenCalledWith(
+        'journal-1',
+        {
+          p1: { modified: 1000 },
+        },
+        undefined,
+      );
     });
 
     it('defers a generation-less descriptor instead of overwriting stable remote chunks', async () => {
@@ -1693,7 +1754,12 @@ describe('SyncEngine', () => {
 
       expect(result.checkpointed).toBeUndefined();
       expect(remote.uploadAttachmentChunk).toHaveBeenCalledTimes(2);
-      expect(remote.uploadPage).toHaveBeenCalledWith('journal-1', 'p1', expect.any(String));
+      expect(remote.uploadPage).toHaveBeenCalledWith(
+        'journal-1',
+        'p1',
+        expect.any(String),
+        undefined,
+      );
       expect(remote.uploadJournalMeta).toHaveBeenCalledTimes(1);
       expect(remote.uploadSyncIndex).toHaveBeenCalledTimes(1);
     });
@@ -1799,14 +1865,19 @@ describe('SyncEngine', () => {
 
       expect(local.getAttachment).not.toHaveBeenCalled();
       expect(remote.uploadAttachment).not.toHaveBeenCalled();
-      expect(remote.uploadPage).toHaveBeenCalledWith('journal-1', 'p1', expect.any(String));
+      expect(remote.uploadPage).toHaveBeenCalledWith(
+        'journal-1',
+        'p1',
+        expect.any(String),
+        undefined,
+      );
       expect(result.uploaded).toContain('p1');
       expect(result.warnings).toEqual([]);
       expect(consoleSpy).toHaveBeenCalledWith(expect.stringContaining('Missing local attachment'));
       consoleSpy.mockRestore();
     });
 
-    it('reports the attachment path when an attachment read fails', async () => {
+    it('reports the attachment id, never its path, when an attachment read fails', async () => {
       const att = makeAttachment('img1', '/local/large-video.mp4');
       const page = { ...makePage('p1', 1000), images: [att] };
       const local = createMockLocalStore(makeJournal([page]));
@@ -1816,9 +1887,9 @@ describe('SyncEngine', () => {
       );
 
       const engine = new SyncEngine(local, remote);
-      await expect(engine.sync('journal-1', SYNC_KEY)).rejects.toThrow(
-        'Failed to upload attachment /local/large-video.mp4',
-      );
+      const failure = engine.sync('journal-1', SYNC_KEY);
+      await expect(failure).rejects.toThrow('Failed to upload attachment img1 (page p1)');
+      await expect(failure).rejects.toThrow(/Timeout reading …\. Please retry sync\.$/);
 
       expect(remote.uploadPage).not.toHaveBeenCalled();
     });
@@ -1869,13 +1940,14 @@ describe('SyncEngine', () => {
 
     const consoleSpy = jest.spyOn(console, 'warn').mockImplementation();
     const engine = new SyncEngine(local, remote);
-    const result = await engine.sync('journal-1', SYNC_KEY);
+    await expect(engine.sync('journal-1', SYNC_KEY)).rejects.toMatchObject({
+      name: 'SyncIncompleteError',
+    });
 
     // Page download fails gracefully — attachment error caught by per-page try-catch
-    expect(result.downloaded).toHaveLength(0);
     expect(consoleSpy).toHaveBeenCalledWith(
       expect.stringContaining('Failed to download page p1'),
-      expect.any(Error),
+      expect.any(String),
     );
     consoleSpy.mockRestore();
   });
@@ -2152,6 +2224,7 @@ describe('SyncEngine', () => {
     expect(remote.uploadSyncIndex).toHaveBeenCalledWith(
       'journal-1',
       expect.objectContaining({ p0: { modified: 10 } }),
+      undefined,
     );
   });
 

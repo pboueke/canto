@@ -45,7 +45,7 @@ export function ConfirmDeleteModal({
   };
 
   return (
-    <Modal visible={visible} animationType="fade" transparent>
+    <Modal visible={visible} animationType="fade" transparent onRequestClose={handleCancel}>
       <View style={styles.overlay}>
         <View
           style={[

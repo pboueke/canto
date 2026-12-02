@@ -174,12 +174,8 @@ describe('Device key — prepareKeyRotation / commitKeyRotation', () => {
     expect(bytesToHex(oldKey)).toBe(before);
   });
 
-  it('generates random oldKey when no existing key', async () => {
-    const { oldKey, newKey } = await prepareKeyRotation();
-    expect(oldKey.length).toBe(32);
-    expect(newKey.length).toBe(32);
-    // They should be different (random)
-    expect(bytesToHex(oldKey)).not.toBe(bytesToHex(newKey));
+  it('throws when no existing key is stored (fail closed)', async () => {
+    await expect(prepareKeyRotation()).rejects.toThrow(/missing or invalid/i);
   });
 
   it('new key differs from old key', async () => {

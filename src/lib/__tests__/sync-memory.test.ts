@@ -113,6 +113,7 @@ describe('SyncEngine bounded chunk reference loop', () => {
       },
       uploadPage: async () => undefined,
       uploadJournalMeta: async () => undefined,
+      downloadJournalMeta: async () => null,
       uploadSyncIndex: async () => undefined,
     } as unknown as RemoteStore;
 

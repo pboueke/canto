@@ -134,16 +134,20 @@ describe('SyncManager', () => {
     expect(remote.connect).toHaveBeenCalledWith({ accessToken: 'expired-token' });
   });
 
-  it('keeps a run refresher installed while the sync reconnects', async () => {
+  it('keeps the manager-scoped refresher installed after a run finishes (H13)', async () => {
     const remote = createMockRemoteStore();
     const manager = new SyncManager(createMockLocalStore(makeJournal([])), remote);
     const refresh = jest.fn().mockResolvedValue('fresh-token');
 
     await manager.runJournalSync('j1', 'token', undefined, refresh);
 
-    expect(remote.setAccessTokenRefresher).toHaveBeenNthCalledWith(1, refresh);
-    expect(remote.setAccessTokenRefresher).toHaveBeenNthCalledWith(2, undefined);
-    expect(remote.setAccessTokenRefresher).toHaveBeenCalledTimes(2);
+    // A finishing run must not remove protection a concurrent or debounced run needs.
+    expect(remote.setAccessTokenRefresher).toHaveBeenCalledWith(refresh);
+    expect(remote.setAccessTokenRefresher).not.toHaveBeenCalledWith(undefined);
+
+    // Sign-out clears it.
+    await manager.disconnect();
+    expect(remote.setAccessTokenRefresher).toHaveBeenLastCalledWith(undefined);
   });
 
   describe('state management', () => {
@@ -298,12 +302,18 @@ describe('SyncManager', () => {
         expect(asyncStore['canto:lastRemoteSalt:j1']).toBeUndefined();
         // sessionStorage survives a normal reload. The next manager must keep
         // the renderer-safety stop rather than reopening native-heavy work.
+        // Text-only work may still sync (M11), but no further chunk is opened.
         const reloadedManager = new SyncManager(local, remote, true);
-        await expect(reloadedManager.syncJournal('j1', 'token')).resolves.toBeNull();
+        const persistedBeforeReload = persisted.size;
+        await expect(reloadedManager.syncJournal('j1', 'token')).resolves.toMatchObject({
+          checkpointed: true,
+          requiresFreshRenderer: true,
+        });
         expect(reloadedManager.getState('j1')).toMatchObject({
           status: 'checkpointed',
           requiresFreshRenderer: true,
         });
+        expect(persisted.size).toBe(persistedBeforeReload);
         expect(persisted.size).toBeLessThan(80);
 
         // A closed tab starts a new sessionStorage lifetime and can use the
@@ -646,24 +656,42 @@ describe('SyncManager', () => {
   });
 
   describe('derivedKey passthrough', () => {
-    it('passes derivedKey to local.getJournal', async () => {
+    it('passes a private copy of derivedKey to local.getJournal and zeroes it after sync', async () => {
       const journal = makeJournal([]);
       const local = createMockLocalStore(journal);
+      const observedKeys: Uint8Array[] = [];
+      (local.getJournal as jest.Mock).mockImplementation(async (_id: string, k?: Uint8Array) => {
+        if (k) observedKeys.push(new Uint8Array(k));
+        return journal;
+      });
       const manager = new SyncManager(local, createMockRemoteStore());
-      const key = new Uint8Array(32);
+      const key = new Uint8Array(32).fill(7);
 
       await manager.syncJournal('j1', 'token', key);
 
-      expect(local.getJournal).toHaveBeenCalledWith('j1', key);
+      expect(observedKeys).toHaveLength(1);
+      expect(observedKeys[0]).toEqual(key);
+      // Caller's key buffer is untouched, while SyncManager's private copy was zeroed in finally
+      expect(key.every((b) => b === 7)).toBe(true);
+      const passedRef = (local.getJournal as jest.Mock).mock.calls[0][1] as Uint8Array;
+      expect(passedRef).not.toBe(key);
+      expect(passedRef.every((b) => b === 0)).toBe(true);
     });
 
-    it('passes derivedKey to local.savePage when downloading', async () => {
+    it('passes a private copy of derivedKey to local.savePage when downloading', async () => {
       const remotePage = makePage('p1', 1000);
-      const journal = makeJournal([]);
+      // Only a secure journal writes a password layer locally (M11).
+      const journal = { ...makeJournal([]), secure: true };
       const local = createMockLocalStore(journal);
+      const observedKeys: Uint8Array[] = [];
+      (local.savePage as jest.Mock).mockImplementation(
+        async (_jId: string, _page: unknown, k?: Uint8Array) => {
+          if (k) observedKeys.push(new Uint8Array(k));
+        },
+      );
       const remote = createMockRemoteStore();
       const manager = new SyncManager(local, remote);
-      const key = new Uint8Array(32);
+      const key = new Uint8Array(32).fill(9);
 
       // Make the remote store return a page to download via sync index
       (remote.downloadSyncIndex as jest.Mock).mockResolvedValueOnce({
@@ -673,7 +701,9 @@ describe('SyncManager', () => {
 
       await manager.syncJournal('j1', 'token', key);
 
-      expect(local.savePage).toHaveBeenCalledWith('j1', remotePage, key, true);
+      expect(local.savePage).toHaveBeenCalledWith('j1', remotePage, expect.any(Uint8Array), true);
+      expect(observedKeys).toHaveLength(1);
+      expect(observedKeys[0]).toEqual(key);
     });
   });
 
@@ -834,7 +864,7 @@ describe('SyncManager', () => {
       }
     });
 
-    it('requires a fresh renderer before starting or scheduling additional browser sync work', async () => {
+    it('still syncs text-only work on a spent renderer and keeps reporting it as spent (M11)', async () => {
       const manager = new SyncManager(
         createMockLocalStore(makeJournal([])),
         createMockRemoteStore(),
@@ -844,13 +874,13 @@ describe('SyncManager', () => {
         manager as unknown as { rendererWorkLedger: { requireFreshRenderer(): void } }
       ).rendererWorkLedger.requireFreshRenderer();
 
-      await expect(manager.syncJournal('j1', 'token')).resolves.toBeNull();
-      expect(manager.getState('j1')).toMatchObject({
-        status: 'checkpointed',
+      await expect(manager.syncJournal('j1', 'token')).resolves.toMatchObject({
         requiresFreshRenderer: true,
       });
-      manager.scheduleSyncDebounced('j1', 'token');
-      expect(manager.getState('j1').status).toBe('checkpointed');
+      expect(manager.getState('j1')).toMatchObject({
+        status: 'idle',
+        requiresFreshRenderer: true,
+      });
     });
 
     it('keeps an otherwise successful sync successful when recording remote salt fails', async () => {
@@ -865,7 +895,7 @@ describe('SyncManager', () => {
         ).resolves.toMatchObject({ uploaded: [], downloaded: [] });
         expect(warn).toHaveBeenCalledWith(
           '[Canto] Failed to record remote salt for j1:',
-          expect.any(Error),
+          expect.any(String),
         );
       } finally {
         warn.mockRestore();
@@ -910,17 +940,18 @@ describe('SyncManager', () => {
       });
     });
 
-    it('classifies a run blocked by an active web checkpoint without reconnecting', async () => {
+    it('classifies a text-only run on a spent renderer as completed (M11)', async () => {
       const remote = createMockRemoteStore();
       const manager = new SyncManager(createMockLocalStore(makeJournal([])), remote, true);
       (
         manager as unknown as { rendererWorkLedger: { requireFreshRenderer(): void } }
       ).rendererWorkLedger.requireFreshRenderer();
 
-      await expect(manager.runJournalSync('j1', 'token')).resolves.toEqual({
-        kind: 'checkpointed',
+      await expect(manager.runJournalSync('j1', 'token')).resolves.toMatchObject({
+        kind: 'completed',
+        result: { requiresFreshRenderer: true },
       });
-      expect(remote.connect).not.toHaveBeenCalled();
+      expect(remote.connect).toHaveBeenCalled();
     });
 
     it('classifies a run cancelled before publishing as cancelled', async () => {

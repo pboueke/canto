@@ -6,6 +6,7 @@ import {
   Image,
   type LayoutChangeEvent,
   Pressable,
+  Platform,
   StyleSheet,
   Text,
   View,
@@ -75,6 +76,14 @@ export function ImageCarousel({
   }, []);
 
   const activeImages = images.filter((img) => !img.deleted);
+  const updateIndexFromOffset = (offsetX: number) => {
+    const index = Math.max(
+      0,
+      Math.min(activeImages.length - 1, Math.round(offsetX / (IMAGE_WIDTH + HORIZONTAL_PADDING))),
+    );
+    setCurrentIndex(index);
+    if (activeImages[index]) prioritize(activeImages[index]);
+  };
 
   // Generation changes replace the immutable attachment source even when the
   // descriptor id is retained by an imported or synced page.
@@ -129,13 +138,14 @@ export function ImageCarousel({
         decelerationRate="fast"
         contentContainerStyle={{ paddingHorizontal: HORIZONTAL_PADDING }}
         keyExtractor={(item) => item.id}
-        onMomentumScrollEnd={(e) => {
-          const index = Math.round(
-            e.nativeEvent.contentOffset.x / (IMAGE_WIDTH + HORIZONTAL_PADDING),
-          );
-          setCurrentIndex(index);
-          if (activeImages[index]) prioritize(activeImages[index]);
-        }}
+        onMomentumScrollEnd={(e) => updateIndexFromOffset(e.nativeEvent.contentOffset.x)}
+        // Web scrolls (wheel, trackpad, scrollbar) fire no momentum events.
+        onScroll={
+          Platform.OS === 'web'
+            ? (e) => updateIndexFromOffset(e.nativeEvent.contentOffset.x)
+            : undefined
+        }
+        scrollEventThrottle={Platform.OS === 'web' ? 32 : undefined}
         renderItem={({ item, index }) => {
           const imageUri = loadedImages[item.id];
           const previewUri =
@@ -249,6 +259,7 @@ export function ImageCarousel({
           {activeImages.map((img, i) => (
             <View
               key={img.id}
+              testID={`carousel-dot-${i}`}
               style={[
                 styles.dot,
                 {

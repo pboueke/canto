@@ -21,13 +21,13 @@ describe('Web AES-GCM output encoding', () => {
   });
 
   it('requests raw sealed bytes instead of Expo Crypto base64 output', async () => {
-    await expect(aesGcmEncrypt('payload', new Uint8Array(32))).resolves.toBe('AQID');
+    await expect(aesGcmEncrypt('payload', new Uint8Array(32).fill(1))).resolves.toBe('AQID');
     expect(mockCombined).toHaveBeenCalledTimes(1);
     expect(mockCombined).toHaveBeenCalledWith();
   });
 
   it('imports a long-lived key once across repeated chunk operations', async () => {
-    const key = new Uint8Array(32);
+    const key = new Uint8Array(32).fill(1);
 
     await aesGcmEncrypt('first chunk', key);
     await aesGcmEncrypt('second chunk', key);

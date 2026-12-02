@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { Modal, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { useTheme } from '@/hooks/useTheme';
+import { getContrastText } from '@/styles/themes';
 import { useI18n } from '@/hooks/useI18n';
 import { Tag } from '@/components/common/Tag';
 import { webModalContent } from '@/styles/web';
@@ -53,13 +54,20 @@ export function TagEditor({ tags, allJournalTags, editable, onChange }: TagEdito
           <Pressable
             onPress={() => setModalVisible(true)}
             style={[styles.addButton, { backgroundColor: theme.colors.tag.add }]}
+            accessibilityRole="button"
+            accessibilityLabel={t.page.addTag}
           >
-            <Feather name="plus" size={14} color={theme.colors.tag.text} />
+            <Feather name="plus" size={14} color={getContrastText(theme.colors.tag.add)} />
           </Pressable>
         )}
       </View>
 
-      <Modal visible={modalVisible} transparent animationType="fade">
+      <Modal
+        visible={modalVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setModalVisible(false)}
+      >
         <Pressable style={styles.backdrop} onPress={() => setModalVisible(false)}>
           <View />
         </Pressable>

@@ -14,6 +14,7 @@ jest.mock('@/hooks/useTheme', () => ({
         foreground: '#fff',
         border: '#ccc',
         buttonSubmit: '#007AFF',
+        deleteAction: 'rgb(220, 53, 69)',
         tag: { add: '#eee', text: '#333', background: '#f0f0f0' },
       },
       fonts: { regular: 'System', bold: 'System-Bold' },

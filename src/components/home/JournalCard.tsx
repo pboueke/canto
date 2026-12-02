@@ -3,6 +3,7 @@ import { StyleSheet, Text, View } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { Card } from '@/components/common/Card';
 import { ThemeContext, useTheme } from '@/hooks/useTheme';
+import { useI18n } from '@/hooks/useI18n';
 import { useFontPrefs } from '@/contexts/FontPrefsContext';
 import { applyFontPrefs } from '@/lib/font';
 import { type ThemeName, themes } from '@/styles/themes';
@@ -16,6 +17,7 @@ interface JournalCardProps {
 export function JournalCard({ journal, onPress }: JournalCardProps) {
   const { theme: globalTheme, setThemeName } = useTheme();
   const { fontFamily, fontSize } = useFontPrefs();
+  const { t } = useI18n();
   const hasBadges = journal.secure || journal.biometric;
 
   const overrideName = journal.themeOverride as ThemeName | undefined;
@@ -30,7 +32,11 @@ export function JournalCard({ journal, onPress }: JournalCardProps) {
   );
 
   const card = (
-    <Card onPress={onPress} style={styles.card}>
+    <Card
+      onPress={onPress}
+      style={styles.card}
+      accessibilityLabel={t.a11y.openJournal.replace('{title}', journal.title)}
+    >
       <View style={styles.badgeRow}>
         {journal.secure && <Feather name="key" size={12} color={theme.colors.textSecondary} />}
         {journal.biometric && <Feather name="lock" size={12} color={theme.colors.textSecondary} />}

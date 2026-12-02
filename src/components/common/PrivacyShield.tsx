@@ -3,6 +3,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { router } from 'expo-router';
 import { useTheme } from '@/hooks/useTheme';
+import { getContrastText } from '@/styles/themes';
 import { useI18n } from '@/hooks/useI18n';
 import { useJournalKeys } from '@/contexts/JournalKeyContext';
 import { Logo } from '@/components/common/Logo';
@@ -55,6 +56,7 @@ export function PrivacyShield({ variant = 'overlay' }: PrivacyShieldProps) {
   }
 
   const dismiss = () => {
+    if (overlay.locking) return;
     dismissLockScreen();
     // Unmount every journal and page screen instead of only swapping the top
     // route, so no decrypted screen state survives below the home screen.
@@ -79,10 +81,19 @@ export function PrivacyShield({ variant = 'overlay' }: PrivacyShieldProps) {
         </Text>
         <Pressable
           onPress={dismiss}
-          style={[styles.button, { backgroundColor: theme.colors.primary }]}
+          disabled={!!overlay.locking}
+          style={[
+            styles.button,
+            { backgroundColor: theme.colors.primary, opacity: overlay.locking ? 0.5 : 1 },
+          ]}
           accessibilityRole="button"
         >
-          <Text style={[styles.buttonText, { fontFamily: theme.fonts.bold }]}>
+          <Text
+            style={[
+              styles.buttonText,
+              { color: getContrastText(theme.colors.primary), fontFamily: theme.fonts.bold },
+            ]}
+          >
             {t.common.confirm}
           </Text>
         </Pressable>
@@ -134,7 +145,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   buttonText: {
-    color: '#FFFFFF',
     fontSize: 16,
   },
 });

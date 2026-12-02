@@ -3,6 +3,7 @@ import { fireEvent, render, waitFor } from '@testing-library/react-native';
 
 const mockDeleteRemoteJournal = jest.fn().mockResolvedValue(undefined);
 const mockConnectWithToken = jest.fn().mockResolvedValue(undefined);
+const mockGetAccessToken = jest.fn().mockResolvedValue('fresh-token');
 const mockGetJournal = jest.fn();
 const mockSaveJournal = jest.fn();
 let mockCachedKey: Uint8Array | null = new Uint8Array(32).fill(42);
@@ -73,9 +74,17 @@ jest.mock('@/hooks/useStorage', () => ({
   })),
 }));
 
-jest.mock('@/contexts/JournalKeyContext', () => ({
-  useJournalKeys: () => ({ getKey: () => mockCachedKey }),
-}));
+jest.mock('@/contexts/JournalKeyContext', () => {
+  const overlay = { covered: false, locked: false, locking: false };
+  return {
+    useJournalKeys: () => ({
+      getKey: () => mockCachedKey,
+      getOverlayState: () => overlay,
+      subscribePrivacyCover: () => () => {},
+      dismissLockScreen: jest.fn(),
+    }),
+  };
+});
 
 jest.mock('@/contexts/GoogleAuthContext', () => ({
   useGoogleAuth: () => ({
@@ -83,6 +92,7 @@ jest.mock('@/contexts/GoogleAuthContext', () => ({
     isSignedIn: true,
     isLoading: false,
     accessToken: 'token',
+    getAccessToken: mockGetAccessToken,
     signIn: jest.fn(),
     signOut: jest.fn(),
     retentionDays: 7,
@@ -117,6 +127,7 @@ describe('AccountButton remote deletion', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockDeleteRemoteJournal.mockResolvedValue(undefined);
+    mockGetAccessToken.mockResolvedValue('fresh-token');
     mockCachedKey = new Uint8Array(32).fill(42);
     mockGetJournal.mockResolvedValue({ ...localJournal, settings: { ...localJournal.settings } });
   });
@@ -147,6 +158,30 @@ describe('AccountButton remote deletion', () => {
       mockCachedKey,
     );
     expect(screen.queryByText(/Invalid JSON in journal:4a5f8cc3/)).toBeNull();
+  });
+
+  it('connects with a freshly requested token rather than the cached auth state (H13)', async () => {
+    const screen = render(<AccountButton />);
+
+    fireEvent.press(screen.getByText('Logged in with Google'));
+    fireEvent.press(screen.getByText('Manage journals'));
+    await screen.findByText('Remote Journal');
+    expect(mockConnectWithToken).toHaveBeenLastCalledWith('fresh-token');
+    fireEvent.press(screen.getByTestId('icon-trash-2'));
+    fireEvent.press(screen.getByText('Delete'));
+    await waitFor(() => expect(mockDeleteRemoteJournal).toHaveBeenCalled());
+    expect(mockConnectWithToken).toHaveBeenLastCalledWith('fresh-token');
+    expect(mockConnectWithToken).not.toHaveBeenCalledWith('token');
+  });
+
+  it('reports an expired session when no fresh token is available (H13)', async () => {
+    mockGetAccessToken.mockResolvedValue(null);
+    const screen = render(<AccountButton />);
+
+    fireEvent.press(screen.getByText('Logged in with Google'));
+    fireEvent.press(screen.getByText('Manage journals'));
+    await waitFor(() => expect(mockGetAccessToken).toHaveBeenCalled());
+    expect(mockConnectWithToken).not.toHaveBeenCalled();
   });
 
   it('keeps a locked local copy untouched when its cached key is unavailable', async () => {

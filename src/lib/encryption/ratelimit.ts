@@ -1,16 +1,36 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
-const STORAGE_KEY = 'canto_unlock_rate_limit';
+const STORAGE_KEY_PREFIX = 'canto_unlock_rate_limit';
 
 interface RateLimitState {
   attempts: number;
   lockedUntil: number;
+  /** When the previous attempt was counted (0 if unknown). */
+  lastAttemptAt: number;
 }
 
-function getLockoutDuration(attempts: number): number {
-  if (attempts > 15) return 30 * 60_000; // 30 minutes
-  if (attempts > 10) return 5 * 60_000; // 5 minutes
-  if (attempts > 5) return 30_000; // 30 seconds
+/**
+ * Escalating lockout tiers across cumulative failed attempts (never reset on
+ * lockout expiry — only cleared on valid unlock via `reset()`):
+ * - Attempts 1..5: allowed
+ * - Attempt 6: 30s lockout
+ * - Attempts 7..10: allowed
+ * - Attempt 11: 5m lockout
+ * - Attempts 12..15: allowed
+ * - Attempt 16: 30m lockout
+ * - Attempt >= 17: allowed if the previous attempt was at least 30m ago,
+ *   otherwise another 30m lockout. That is one guess per 30 minutes, however
+ *   long the user waited. Locking every attempt from 16 on would refuse even
+ *   the correct password forever, because `attempt()` runs before
+ *   verification.
+ */
+const SLOW_TIER_MS = 30 * 60_000;
+
+function getLockoutDuration(attempts: number, sinceLastAttempt: number): number {
+  if (attempts === 16) return SLOW_TIER_MS;
+  if (attempts > 16) return sinceLastAttempt >= SLOW_TIER_MS ? 0 : SLOW_TIER_MS;
+  if (attempts === 11) return 5 * 60_000; // 5 minutes
+  if (attempts === 6) return 30_000; // 30 seconds
   return 0;
 }
 
@@ -23,22 +43,42 @@ export interface UnlockRateLimiter {
   lockoutRemaining(): Promise<number>;
 }
 
-async function loadState(): Promise<RateLimitState> {
-  const raw = await AsyncStorage.getItem(STORAGE_KEY);
-  if (!raw) return { attempts: 0, lockedUntil: 0 };
+function storageKeyFor(scope?: string): string {
+  return scope ? `${STORAGE_KEY_PREFIX}:${scope}` : STORAGE_KEY_PREFIX;
+}
+
+async function loadState(key: string): Promise<RateLimitState> {
+  const raw = await AsyncStorage.getItem(key);
+  if (!raw) return { attempts: 0, lockedUntil: 0, lastAttemptAt: 0 };
   try {
-    return JSON.parse(raw) as RateLimitState;
+    const parsed = JSON.parse(raw) as Partial<RateLimitState>;
+    const attempts =
+      typeof parsed.attempts === 'number' &&
+      Number.isFinite(parsed.attempts) &&
+      parsed.attempts >= 0
+        ? Math.floor(parsed.attempts)
+        : 0;
+    const lockedUntil =
+      typeof parsed.lockedUntil === 'number' && Number.isFinite(parsed.lockedUntil)
+        ? parsed.lockedUntil
+        : 0;
+    const lastAttemptAt =
+      typeof parsed.lastAttemptAt === 'number' && Number.isFinite(parsed.lastAttemptAt)
+        ? parsed.lastAttemptAt
+        : 0;
+    return { attempts, lockedUntil, lastAttemptAt };
   } catch {
-    return { attempts: 0, lockedUntil: 0 };
+    return { attempts: 0, lockedUntil: 0, lastAttemptAt: 0 };
   }
 }
 
-async function saveState(state: RateLimitState): Promise<void> {
-  await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+async function saveState(key: string, state: RateLimitState): Promise<void> {
+  await AsyncStorage.setItem(key, JSON.stringify(state));
 }
 
-export function createUnlockRateLimiter(): UnlockRateLimiter {
-  // Mutex to serialize concurrent attempt() calls
+export function createUnlockRateLimiter(scope?: string): UnlockRateLimiter {
+  const storageKey = storageKeyFor(scope);
+  // Mutex to serialize concurrent attempt() and reset() calls
   let pending: Promise<unknown> = Promise.resolve();
 
   function serialize<T>(fn: () => Promise<T>): Promise<T> {
@@ -50,38 +90,41 @@ export function createUnlockRateLimiter(): UnlockRateLimiter {
   return {
     attempt(): Promise<boolean> {
       return serialize(async () => {
-        const state = await loadState();
+        const state = await loadState(storageKey);
         const now = Date.now();
 
         if (now < state.lockedUntil) {
           return false;
         }
 
-        // Lockout expired, reset
+        // Lockout expired: lift the timer while preserving cumulative attempt
+        // count so repeated failures escalate through 30s -> 5m -> 30m.
         if (state.lockedUntil > 0) {
-          state.attempts = 0;
           state.lockedUntil = 0;
         }
 
         state.attempts++;
-        const lockout = getLockoutDuration(state.attempts);
+        const lockout = getLockoutDuration(state.attempts, now - state.lastAttemptAt);
+        state.lastAttemptAt = now;
         if (lockout > 0) {
           state.lockedUntil = now + lockout;
-          await saveState(state);
+          await saveState(storageKey, state);
           return false;
         }
 
-        await saveState(state);
+        await saveState(storageKey, state);
         return true;
       });
     },
 
-    async reset(): Promise<void> {
-      await AsyncStorage.removeItem(STORAGE_KEY);
+    reset(): Promise<void> {
+      return serialize(async () => {
+        await AsyncStorage.removeItem(storageKey);
+      });
     },
 
     async lockoutRemaining(): Promise<number> {
-      const state = await loadState();
+      const state = await loadState(storageKey);
       const now = Date.now();
       if (now < state.lockedUntil) {
         return state.lockedUntil - now;

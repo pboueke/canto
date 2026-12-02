@@ -22,6 +22,8 @@ import { SyncProviderModal } from '@/components/home/SyncProviderModal';
 import type { RemoteJournalMeta } from '@/lib/sync';
 import type { SyncProvider } from '@/lib/sync/types';
 import { webModalContent } from '@/styles/web';
+import { PrivacyShield } from '@/components/common/PrivacyShield';
+import { notify } from '@/lib/dialogs';
 
 const PROVIDER_LABELS: Record<SyncProvider, string> = {
   gdrive: 'Google',
@@ -35,6 +37,7 @@ export function AccountButton() {
     isSignedIn,
     isLoading,
     accessToken,
+    getAccessToken,
     signIn,
     signOut,
     retentionDays,
@@ -65,7 +68,9 @@ export function AccountButton() {
   async function handleProviderSelect(_selectedProvider: SyncProvider) {
     setShowProviderModal(false);
     // Currently only gdrive is supported — trigger Google sign-in
-    await signIn();
+    const result = await signIn();
+    // Cancelling stays quiet; a failure must not look like nothing happened.
+    if (result?.status === 'error') notify(t.sync.signInFailed.replace('{code}', result.code));
   }
 
   if (!isSignedIn) {
@@ -108,7 +113,10 @@ export function AccountButton() {
     setManageLoading(true);
     setShowManage(true);
     try {
-      await manager.connectWithToken(accessToken);
+      // The cached auth state may hold an expired token; always ask for a fresh one.
+      const token = await getAccessToken();
+      if (!token) throw new Error(t.sync.signInToGoogle);
+      await manager.connectWithToken(token);
       const store = manager.getRemoteStore();
       const journals = await store.listRemoteJournals();
       setRemoteJournals(journals);
@@ -123,7 +131,9 @@ export function AccountButton() {
     if (!manager || !accessToken || !deleteTarget) return;
     setDeleting(true);
     try {
-      await manager.connectWithToken(accessToken);
+      const token = await getAccessToken();
+      if (!token) throw new Error(t.sync.signInToGoogle);
+      await manager.connectWithToken(token);
       const store = manager.getRemoteStore();
       await store.deleteJournal(deleteTarget.id);
       // Disable sync on the local copy if it exists. Password-protected journals
@@ -316,6 +326,7 @@ export function AccountButton() {
             )}
           </View>
         </Pressable>
+        <PrivacyShield />
       </Modal>
 
       {/* Manage journals modal */}
@@ -445,6 +456,7 @@ export function AccountButton() {
             </Pressable>
           </View>
         </View>
+        <PrivacyShield />
       </Modal>
 
       {/* Delete confirmation modal */}
@@ -535,6 +547,7 @@ export function AccountButton() {
             </View>
           </View>
         </View>
+        <PrivacyShield />
       </Modal>
     </>
   );

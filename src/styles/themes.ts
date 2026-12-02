@@ -729,6 +729,20 @@ export const gruvboxTheme: CantoTheme = {
   },
 };
 
+/** User-facing theme names (proper names, not translated). Keyed by every theme. */
+export const THEME_DISPLAY_NAMES: Record<ThemeName, string> = {
+  light: 'Light',
+  dark: 'Dark',
+  monokai: 'Monokai',
+  solarized: 'Solarized',
+  nord: 'Nord',
+  dracula: 'Dracula',
+  everforest: 'Everforest',
+  rosepine: 'Rosé Pine',
+  onecyan: 'One Cyan',
+  gruvbox: 'Gruvbox',
+};
+
 export const themes: Record<ThemeName, CantoTheme> = {
   light: lightTheme,
   dark: darkTheme,

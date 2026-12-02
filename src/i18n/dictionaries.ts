@@ -39,6 +39,8 @@ export interface Dictionary {
     confirm: string;
     done: string;
     skip: string;
+    error: string;
+    back: string;
   };
   home: {
     title: string;
@@ -61,6 +63,7 @@ export interface Dictionary {
     passwordExplainTitle: string;
     passwordExplainBody: string;
     decrypting: string;
+    loadError: string;
   };
   journal: {
     title: string;
@@ -105,6 +108,12 @@ export interface Dictionary {
     takeEncryptedPhoto: string;
     cameraPermissionDenied: string;
     unlockRequired: string;
+    loadError: string;
+    locationError: string;
+    editPage: string;
+    savePage: string;
+    deletePage: string;
+    addAttachment: string;
   };
   settings: {
     theme: string;
@@ -249,6 +258,7 @@ export interface Dictionary {
     exportErrorArchive: string;
     exportErrorShare: string;
     importPassword: string;
+    importPasswordOptional: string;
     importConflict: string;
     importRename: string;
     importSuccess: string;
@@ -288,6 +298,7 @@ export interface Dictionary {
     neverSynced: string;
     notConfigured: string;
     signInToGoogle: string;
+    signInFailed: string;
     signedInAs: string;
     signOut: string;
     importFromCloud: string;
@@ -321,11 +332,27 @@ export interface Dictionary {
     fileAttachment: string;
     deleteFile: string;
     pageEntry: string;
+    openJournal: string;
+    newJournal: string;
+    calendarView: string;
+    journalSettings: string;
+    exportJournal: string;
+    syncJournal: string;
+    editComment: string;
+    deleteComment: string;
+    openLocation: string;
+    removeLocation: string;
+    editJournalName: string;
+    changeJournalIcon: string;
+    previousImage: string;
+    nextImage: string;
   };
   help: {
     title: string;
     body: string;
     linkText: string;
+    changelogLoadError: string;
+    about: string;
   };
   changelog: {
     title: string;
@@ -396,6 +423,8 @@ const en: Dictionary = {
     confirm: 'Confirm',
     done: 'Done',
     skip: 'Skip',
+    error: 'Error',
+    back: 'Back',
   },
   home: {
     title: 'Journals',
@@ -420,6 +449,7 @@ const en: Dictionary = {
     passwordExplainBody:
       "All your journals are always encrypted on this device using a unique device key stored in secure hardware.\n\nAdding a password provides an extra layer of encryption on top of the device key. This means that even if someone gains access to your device files, they cannot read your journal without the password.\n\nIf you choose not to set a password, your data is still encrypted with the device key — it just won't require a password to open.",
     decrypting: 'Decrypting...',
+    loadError: 'Your journals could not be loaded.',
   },
   journal: {
     title: 'Pages',
@@ -464,6 +494,12 @@ const en: Dictionary = {
     takeEncryptedPhoto: 'Encrypted Photo',
     cameraPermissionDenied: 'Camera permission denied',
     unlockRequired: 'Unlock this journal before saving.',
+    loadError: 'This page could not be opened.',
+    locationError: 'Your location could not be determined.',
+    editPage: 'Edit page',
+    savePage: 'Save page',
+    deletePage: 'Delete page',
+    addAttachment: 'Add attachment',
   },
   settings: {
     theme: 'Theme',
@@ -624,6 +660,8 @@ const en: Dictionary = {
       'The backup archive could not be created. Check available storage and try again.',
     exportErrorShare: 'The backup was created but could not be shared. Please try again.',
     importPassword: 'This backup is encrypted. Enter the password:',
+    importPasswordOptional:
+      "This backup isn't encrypted, but its journal had a password. Enter it to keep the imported journal password-protected, or skip to import it without one.",
     importConflict: 'A journal with this name already exists',
     importRename: 'Rename journal',
     importSuccess: 'Journal imported successfully',
@@ -652,6 +690,7 @@ const en: Dictionary = {
     neverSynced: 'Never synced',
     notConfigured: 'Not configured',
     signInToGoogle: 'Sign in to Google',
+    signInFailed: 'Google sign-in failed (error {code}). Please try again.',
     signedInAs: 'Signed in as',
     signOut: 'Sign out',
     importFromCloud: 'Import from Google Drive',
@@ -701,11 +740,27 @@ const en: Dictionary = {
     fileAttachment: 'File attachment',
     deleteFile: 'Delete file',
     pageEntry: 'Page entry',
+    openJournal: 'Open journal {title}',
+    newJournal: 'Create a new journal',
+    calendarView: 'Calendar view',
+    journalSettings: 'Journal settings',
+    exportJournal: 'Export journal',
+    syncJournal: 'Sync journal',
+    editComment: 'Edit comment',
+    deleteComment: 'Delete comment',
+    openLocation: 'Open location in maps',
+    removeLocation: 'Remove location',
+    editJournalName: 'Edit journal name',
+    changeJournalIcon: 'Change journal icon',
+    previousImage: 'Previous image',
+    nextImage: 'Next image',
   },
   help: {
     title: 'Help',
     body: 'If you need help or want to report a bug, please visit the Canto project page on GitHub.',
     linkText: 'Open GitHub Issues',
+    changelogLoadError: 'Failed to load changelog',
+    about: 'About Canto',
   },
   changelog: {
     title: 'Changelog',
@@ -783,6 +838,8 @@ const pt: Dictionary = {
     confirm: 'Confirmar',
     done: 'Pronto',
     skip: 'Pular',
+    error: 'Erro',
+    back: 'Voltar',
   },
   home: {
     title: 'Diários',
@@ -807,6 +864,7 @@ const pt: Dictionary = {
     passwordExplainBody:
       'Todos os seus diários são sempre criptografados neste dispositivo usando uma chave única armazenada em hardware seguro.\n\nAdicionar uma senha fornece uma camada extra de criptografia sobre a chave do dispositivo. Isso significa que, mesmo que alguém acesse os arquivos do seu dispositivo, não poderá ler seu diário sem a senha.\n\nSe você optar por não definir uma senha, seus dados ainda estarão criptografados com a chave do dispositivo — apenas não exigirão uma senha para abrir.',
     decrypting: 'Descriptografando...',
+    loadError: 'Não foi possível carregar seus diários.',
   },
   journal: {
     title: 'Páginas',
@@ -851,6 +909,12 @@ const pt: Dictionary = {
     takeEncryptedPhoto: 'Foto Criptografada',
     cameraPermissionDenied: 'Permissão de câmera negada',
     unlockRequired: 'Desbloqueie este diário antes de salvar.',
+    loadError: 'Não foi possível abrir esta página.',
+    locationError: 'Não foi possível determinar sua localização.',
+    editPage: 'Editar página',
+    savePage: 'Salvar página',
+    deletePage: 'Excluir página',
+    addAttachment: 'Adicionar anexo',
   },
   settings: {
     theme: 'Tema',
@@ -1014,6 +1078,8 @@ const pt: Dictionary = {
       'Não foi possível criar o arquivo de backup. Verifique o espaço disponível e tente novamente.',
     exportErrorShare: 'O backup foi criado, mas não pôde ser compartilhado. Tente novamente.',
     importPassword: 'Este backup está criptografado. Digite a senha:',
+    importPasswordOptional:
+      'Este backup não está criptografado, mas o diário tinha uma senha. Digite-a para manter o diário importado protegido por senha, ou pule para importá-lo sem senha.',
     importConflict: 'Um diário com este nome já existe',
     importRename: 'Renomear diário',
     importSuccess: 'Diário importado com sucesso',
@@ -1042,6 +1108,7 @@ const pt: Dictionary = {
     neverSynced: 'Nunca sincronizado',
     notConfigured: 'Não configurado',
     signInToGoogle: 'Entrar com Google',
+    signInFailed: 'Falha ao entrar com o Google (erro {code}). Tente novamente.',
     signedInAs: 'Conectado como',
     signOut: 'Sair',
     importFromCloud: 'Importar do Google Drive',
@@ -1091,11 +1158,27 @@ const pt: Dictionary = {
     fileAttachment: 'Anexo de arquivo',
     deleteFile: 'Excluir arquivo',
     pageEntry: 'Entrada da página',
+    openJournal: 'Abrir diário {title}',
+    newJournal: 'Criar um novo diário',
+    calendarView: 'Visualização de calendário',
+    journalSettings: 'Configurações do diário',
+    exportJournal: 'Exportar diário',
+    syncJournal: 'Sincronizar diário',
+    editComment: 'Editar comentário',
+    deleteComment: 'Excluir comentário',
+    openLocation: 'Abrir local no mapa',
+    removeLocation: 'Remover local',
+    editJournalName: 'Editar nome do diário',
+    changeJournalIcon: 'Alterar ícone do diário',
+    previousImage: 'Imagem anterior',
+    nextImage: 'Próxima imagem',
   },
   help: {
     title: 'Ajuda',
     body: 'Se você precisa de ajuda ou deseja relatar um erro, visite a página do projeto Canto no GitHub.',
     linkText: 'Abrir GitHub Issues',
+    changelogLoadError: 'Não foi possível carregar o histórico de alterações',
+    about: 'Sobre o Canto',
   },
   changelog: {
     title: 'Changelog',
@@ -1176,6 +1259,8 @@ const es: Dictionary = {
     confirm: 'Confirmar',
     done: 'Listo',
     skip: 'Omitir',
+    error: 'Error',
+    back: 'Atrás',
   },
   home: {
     title: 'Diarios',
@@ -1200,6 +1285,7 @@ const es: Dictionary = {
     passwordExplainBody:
       'Todos tus diarios están siempre cifrados en este dispositivo usando una clave única almacenada en hardware seguro.\n\nAñadir una contraseña proporciona una capa extra de cifrado sobre la clave del dispositivo. Esto significa que, incluso si alguien accede a los archivos de tu dispositivo, no podrá leer tu diario sin la contraseña.\n\nSi decides no establecer una contraseña, tus datos siguen cifrados con la clave del dispositivo — simplemente no requerirán una contraseña para abrirlos.',
     decrypting: 'Descifrando...',
+    loadError: 'No se pudieron cargar tus diarios.',
   },
   journal: {
     title: 'Páginas',
@@ -1244,6 +1330,12 @@ const es: Dictionary = {
     takeEncryptedPhoto: 'Foto Cifrada',
     cameraPermissionDenied: 'Permiso de cámara denegado',
     unlockRequired: 'Desbloquea este diario antes de guardar.',
+    loadError: 'No se pudo abrir esta página.',
+    locationError: 'No se pudo determinar tu ubicación.',
+    editPage: 'Editar página',
+    savePage: 'Guardar página',
+    deletePage: 'Eliminar página',
+    addAttachment: 'Añadir adjunto',
   },
   settings: {
     theme: 'Tema',
@@ -1409,6 +1501,8 @@ const es: Dictionary = {
     exportErrorShare:
       'La copia de seguridad se creó, pero no se pudo compartir. Inténtalo de nuevo.',
     importPassword: 'Este respaldo está cifrado. Ingrese la contraseña:',
+    importPasswordOptional:
+      'Este respaldo no está cifrado, pero el diario tenía una contraseña. Ingrésela para mantener el diario importado protegido con contraseña, u omita este paso para importarlo sin ella.',
     importConflict: 'Ya existe un diario con este nombre',
     importRename: 'Renombrar diario',
     importSuccess: 'Diario importado exitosamente',
@@ -1439,6 +1533,7 @@ const es: Dictionary = {
     neverSynced: 'Nunca sincronizado',
     notConfigured: 'No configurado',
     signInToGoogle: 'Iniciar sesión con Google',
+    signInFailed: 'Error al iniciar sesión con Google (error {code}). Inténtelo de nuevo.',
     signedInAs: 'Conectado como',
     signOut: 'Cerrar sesión',
     importFromCloud: 'Importar desde Google Drive',
@@ -1488,11 +1583,27 @@ const es: Dictionary = {
     fileAttachment: 'Archivo adjunto',
     deleteFile: 'Eliminar archivo',
     pageEntry: 'Entrada de página',
+    openJournal: 'Abrir diario {title}',
+    newJournal: 'Crear un diario nuevo',
+    calendarView: 'Vista de calendario',
+    journalSettings: 'Ajustes del diario',
+    exportJournal: 'Exportar diario',
+    syncJournal: 'Sincronizar diario',
+    editComment: 'Editar comentario',
+    deleteComment: 'Eliminar comentario',
+    openLocation: 'Abrir ubicación en mapas',
+    removeLocation: 'Quitar ubicación',
+    editJournalName: 'Editar nombre del diario',
+    changeJournalIcon: 'Cambiar icono del diario',
+    previousImage: 'Imagen anterior',
+    nextImage: 'Imagen siguiente',
   },
   help: {
     title: 'Ayuda',
     body: 'Si necesitas ayuda o deseas reportar un error, visita la página del proyecto Canto en GitHub.',
     linkText: 'Abrir GitHub Issues',
+    changelogLoadError: 'No se pudo cargar el registro de cambios',
+    about: 'Acerca de Canto',
   },
   changelog: {
     title: 'Changelog',
@@ -1573,6 +1684,8 @@ const de: Dictionary = {
     confirm: 'Bestätigen',
     done: 'Fertig',
     skip: 'Überspringen',
+    error: 'Fehler',
+    back: 'Zurück',
   },
   home: {
     title: 'Tagebücher',
@@ -1597,6 +1710,7 @@ const de: Dictionary = {
     passwordExplainBody:
       'Alle Ihre Tagebücher sind immer auf diesem Gerät mit einem einzigartigen Geräteschlüssel verschlüsselt, der in sicherer Hardware gespeichert ist.\n\nDas Hinzufügen eines Passworts bietet eine zusätzliche Verschlüsselungsebene über dem Geräteschlüssel. Das bedeutet, dass selbst wenn jemand Zugriff auf Ihre Gerätedateien erhält, er Ihr Tagebuch ohne das Passwort nicht lesen kann.\n\nWenn Sie kein Passwort festlegen, sind Ihre Daten trotzdem mit dem Geräteschlüssel verschlüsselt — es wird nur kein Passwort zum Öffnen benötigt.',
     decrypting: 'Entschlüsseln...',
+    loadError: 'Deine Tagebücher konnten nicht geladen werden.',
   },
   journal: {
     title: 'Seiten',
@@ -1641,6 +1755,12 @@ const de: Dictionary = {
     takeEncryptedPhoto: 'Verschlüsseltes Foto',
     cameraPermissionDenied: 'Kameraberechtigung verweigert',
     unlockRequired: 'Entsperre dieses Journal, bevor du speicherst.',
+    loadError: 'Diese Seite konnte nicht geöffnet werden.',
+    locationError: 'Dein Standort konnte nicht ermittelt werden.',
+    editPage: 'Seite bearbeiten',
+    savePage: 'Seite speichern',
+    deletePage: 'Seite löschen',
+    addAttachment: 'Anhang hinzufügen',
   },
   settings: {
     theme: 'Thema',
@@ -1806,6 +1926,8 @@ const de: Dictionary = {
     exportErrorShare:
       'Das Backup wurde erstellt, konnte aber nicht geteilt werden. Bitte versuche es erneut.',
     importPassword: 'Dieses Backup ist verschlüsselt. Passwort eingeben:',
+    importPasswordOptional:
+      'Dieses Backup ist nicht verschlüsselt, aber das Tagebuch hatte ein Passwort. Passwort eingeben, damit das importierte Tagebuch geschützt bleibt, oder überspringen, um es ohne Passwort zu importieren.',
     importConflict: 'Ein Tagebuch mit diesem Namen existiert bereits',
     importRename: 'Tagebuch umbenennen',
     importSuccess: 'Tagebuch erfolgreich importiert',
@@ -1835,6 +1957,7 @@ const de: Dictionary = {
     neverSynced: 'Nie synchronisiert',
     notConfigured: 'Nicht konfiguriert',
     signInToGoogle: 'Mit Google anmelden',
+    signInFailed: 'Google-Anmeldung fehlgeschlagen (Fehler {code}). Bitte erneut versuchen.',
     signedInAs: 'Angemeldet als',
     signOut: 'Abmelden',
     importFromCloud: 'Von Google Drive importieren',
@@ -1884,11 +2007,27 @@ const de: Dictionary = {
     fileAttachment: 'Dateianhang',
     deleteFile: 'Datei löschen',
     pageEntry: 'Seiteneintrag',
+    openJournal: 'Tagebuch {title} öffnen',
+    newJournal: 'Neues Tagebuch erstellen',
+    calendarView: 'Kalenderansicht',
+    journalSettings: 'Tagebucheinstellungen',
+    exportJournal: 'Tagebuch exportieren',
+    syncJournal: 'Tagebuch synchronisieren',
+    editComment: 'Kommentar bearbeiten',
+    deleteComment: 'Kommentar löschen',
+    openLocation: 'Ort in Karten öffnen',
+    removeLocation: 'Ort entfernen',
+    editJournalName: 'Tagebuchnamen bearbeiten',
+    changeJournalIcon: 'Tagebuchsymbol ändern',
+    previousImage: 'Vorheriges Bild',
+    nextImage: 'Nächstes Bild',
   },
   help: {
     title: 'Hilfe',
     body: 'Wenn Sie Hilfe benötigen oder einen Fehler melden möchten, besuchen Sie die Canto-Projektseite auf GitHub.',
     linkText: 'GitHub Issues öffnen',
+    changelogLoadError: 'Änderungsprotokoll konnte nicht geladen werden',
+    about: 'Über Canto',
   },
   changelog: {
     title: 'Changelog',
@@ -1968,6 +2107,8 @@ const fr: Dictionary = {
     confirm: 'Confirmer',
     done: 'Terminé',
     skip: 'Passer',
+    error: 'Erreur',
+    back: 'Retour',
   },
   home: {
     title: 'Journaux',
@@ -1992,6 +2133,7 @@ const fr: Dictionary = {
     passwordExplainBody:
       "Tous vos journaux sont toujours chiffrés sur cet appareil avec une clé unique stockée dans le matériel sécurisé.\n\nAjouter un mot de passe fournit une couche de chiffrement supplémentaire par-dessus la clé de l'appareil. Cela signifie que même si quelqu'un accède aux fichiers de votre appareil, il ne pourra pas lire votre journal sans le mot de passe.\n\nSi vous choisissez de ne pas définir de mot de passe, vos données sont toujours chiffrées avec la clé de l'appareil — aucun mot de passe ne sera requis pour l'ouvrir.",
     decrypting: 'Déchiffrement...',
+    loadError: 'Impossible de charger vos journaux.',
   },
   journal: {
     title: 'Pages',
@@ -2036,6 +2178,12 @@ const fr: Dictionary = {
     takeEncryptedPhoto: 'Photo Chiffrée',
     cameraPermissionDenied: 'Autorisation de la caméra refusée',
     unlockRequired: 'Déverrouillez ce journal avant d’enregistrer.',
+    loadError: 'Impossible d’ouvrir cette page.',
+    locationError: 'Impossible de déterminer votre position.',
+    editPage: 'Modifier la page',
+    savePage: 'Enregistrer la page',
+    deletePage: 'Supprimer la page',
+    addAttachment: 'Ajouter une pièce jointe',
   },
   settings: {
     theme: 'Thème',
@@ -2201,6 +2349,8 @@ const fr: Dictionary = {
     exportErrorShare:
       'La sauvegarde a été créée mais n’a pas pu être partagée. Veuillez réessayer.',
     importPassword: 'Cette sauvegarde est chiffrée. Entrez le mot de passe :',
+    importPasswordOptional:
+      "Cette sauvegarde n'est pas chiffrée, mais le journal avait un mot de passe. Entrez-le pour que le journal importé reste protégé par mot de passe, ou passez cette étape pour l'importer sans mot de passe.",
     importConflict: 'Un journal avec ce nom existe déjà',
     importRename: 'Renommer le journal',
     importSuccess: 'Journal importé avec succès',
@@ -2231,6 +2381,7 @@ const fr: Dictionary = {
     neverSynced: 'Jamais synchronisé',
     notConfigured: 'Non configuré',
     signInToGoogle: 'Se connecter à Google',
+    signInFailed: 'Échec de la connexion à Google (erreur {code}). Veuillez réessayer.',
     signedInAs: 'Connecté en tant que',
     signOut: 'Se déconnecter',
     importFromCloud: 'Importer depuis Google Drive',
@@ -2280,11 +2431,27 @@ const fr: Dictionary = {
     fileAttachment: 'Pièce jointe',
     deleteFile: 'Supprimer le fichier',
     pageEntry: 'Entrée de page',
+    openJournal: 'Ouvrir le journal {title}',
+    newJournal: 'Créer un nouveau journal',
+    calendarView: 'Vue calendrier',
+    journalSettings: 'Paramètres du journal',
+    exportJournal: 'Exporter le journal',
+    syncJournal: 'Synchroniser le journal',
+    editComment: 'Modifier le commentaire',
+    deleteComment: 'Supprimer le commentaire',
+    openLocation: 'Ouvrir le lieu dans Plans',
+    removeLocation: 'Retirer le lieu',
+    editJournalName: 'Modifier le nom du journal',
+    changeJournalIcon: 'Changer l’icône du journal',
+    previousImage: 'Image précédente',
+    nextImage: 'Image suivante',
   },
   help: {
     title: 'Aide',
     body: "Si vous avez besoin d'aide ou souhaitez signaler un bug, visitez la page du projet Canto sur GitHub.",
     linkText: 'Ouvrir GitHub Issues',
+    changelogLoadError: 'Impossible de charger le journal des modifications',
+    about: 'À propos de Canto',
   },
   changelog: {
     title: 'Changelog',
@@ -2365,6 +2532,8 @@ const ru: Dictionary = {
     confirm: 'Подтвердить',
     done: 'Готово',
     skip: 'Пропустить',
+    error: 'Ошибка',
+    back: 'Назад',
   },
   home: {
     title: 'Дневники',
@@ -2389,6 +2558,7 @@ const ru: Dictionary = {
     passwordExplainBody:
       'Все ваши дневники всегда зашифрованы на этом устройстве уникальным ключом устройства, хранящимся в защищенном аппаратном модуле.\n\nДобавление пароля обеспечивает дополнительный уровень шифрования поверх ключа устройства. Это означает, что даже если кто-то получит доступ к файлам вашего устройства, он не сможет прочитать ваш дневник без пароля.\n\nЕсли вы решите не устанавливать пароль, ваши данные все равно зашифрованы ключом устройства — просто для открытия не потребуется пароль.',
     decrypting: 'Расшифровка...',
+    loadError: 'Не удалось загрузить ваши дневники.',
   },
   journal: {
     title: 'Страницы',
@@ -2433,6 +2603,12 @@ const ru: Dictionary = {
     takeEncryptedPhoto: 'Зашифрованное фото',
     cameraPermissionDenied: 'Доступ к камере запрещён',
     unlockRequired: 'Разблокируйте журнал перед сохранением.',
+    loadError: 'Не удалось открыть эту страницу.',
+    locationError: 'Не удалось определить ваше местоположение.',
+    editPage: 'Редактировать страницу',
+    savePage: 'Сохранить страницу',
+    deletePage: 'Удалить страницу',
+    addAttachment: 'Добавить вложение',
   },
   settings: {
     theme: 'Тема',
@@ -2597,6 +2773,8 @@ const ru: Dictionary = {
     exportErrorShare:
       'Резервная копия создана, но не удалось открыть окно отправки. Попробуйте ещё раз.',
     importPassword: 'Эта резервная копия зашифрована. Введите пароль:',
+    importPasswordOptional:
+      'Эта резервная копия не зашифрована, но у дневника был пароль. Введите его, чтобы импортированный дневник остался защищённым паролем, или пропустите, чтобы импортировать его без пароля.',
     importConflict: 'Дневник с таким именем уже существует',
     importRename: 'Переименовать дневник',
     importSuccess: 'Дневник успешно импортирован',
@@ -2626,6 +2804,7 @@ const ru: Dictionary = {
     neverSynced: 'Никогда не синхронизировалось',
     notConfigured: 'Не настроено',
     signInToGoogle: 'Войти через Google',
+    signInFailed: 'Не удалось войти через Google (ошибка {code}). Попробуйте ещё раз.',
     signedInAs: 'Вы вошли как',
     signOut: 'Выйти',
     importFromCloud: 'Импортировать из Google Drive',
@@ -2675,11 +2854,27 @@ const ru: Dictionary = {
     fileAttachment: 'Вложение файла',
     deleteFile: 'Удалить файл',
     pageEntry: 'Запись страницы',
+    openJournal: 'Открыть дневник {title}',
+    newJournal: 'Создать новый дневник',
+    calendarView: 'Календарь',
+    journalSettings: 'Настройки дневника',
+    exportJournal: 'Экспортировать дневник',
+    syncJournal: 'Синхронизировать дневник',
+    editComment: 'Редактировать комментарий',
+    deleteComment: 'Удалить комментарий',
+    openLocation: 'Открыть место на карте',
+    removeLocation: 'Удалить местоположение',
+    editJournalName: 'Изменить название дневника',
+    changeJournalIcon: 'Изменить значок дневника',
+    previousImage: 'Предыдущее изображение',
+    nextImage: 'Следующее изображение',
   },
   help: {
     title: 'Помощь',
     body: 'Если вам нужна помощь или вы хотите сообщить об ошибке, посетите страницу проекта Canto на GitHub.',
     linkText: 'Открыть GitHub Issues',
+    changelogLoadError: 'Не удалось загрузить список изменений',
+    about: 'О Canto',
   },
   changelog: {
     title: 'Changelog',
@@ -2758,6 +2953,8 @@ const zh: Dictionary = {
     confirm: '确认',
     done: '完成',
     skip: '跳过',
+    error: '错误',
+    back: '返回',
   },
   home: {
     title: '日记本',
@@ -2781,6 +2978,7 @@ const zh: Dictionary = {
     passwordExplainBody:
       '您的所有日记始终在此设备上使用存储在安全硬件中的唯一设备密钥进行加密。\n\n添加密码会在设备密钥之上提供额外的加密层。这意味着即使有人访问了您的设备文件，没有密码也无法读取您的日记。\n\n如果您选择不设置密码，您的数据仍然使用设备密钥加密——只是打开时不需要密码。',
     decrypting: '解密中...',
+    loadError: '无法加载您的日记。',
   },
   journal: {
     title: '页面',
@@ -2825,6 +3023,12 @@ const zh: Dictionary = {
     takeEncryptedPhoto: '加密照片',
     cameraPermissionDenied: '相机权限被拒绝',
     unlockRequired: '保存前请先解锁此日记。',
+    loadError: '无法打开此页面。',
+    locationError: '无法确定您的位置。',
+    editPage: '编辑页面',
+    savePage: '保存页面',
+    deletePage: '删除页面',
+    addAttachment: '添加附件',
   },
   settings: {
     theme: '主题',
@@ -2975,6 +3179,8 @@ const zh: Dictionary = {
     exportErrorArchive: '无法创建备份压缩包。请检查可用空间后重试。',
     exportErrorShare: '备份已创建，但无法共享。请重试。',
     importPassword: '此备份已加密。请输入密码：',
+    importPasswordOptional:
+      '此备份未加密，但其日记本设有密码。输入密码可让导入的日记本继续受密码保护，或跳过以不设密码导入。',
     importConflict: '已存在同名日记',
     importRename: '重命名日记',
     importSuccess: '日记导入成功',
@@ -3002,6 +3208,7 @@ const zh: Dictionary = {
     neverSynced: '从未同步',
     notConfigured: '未配置',
     signInToGoogle: '登录Google',
+    signInFailed: 'Google 登录失败（错误 {code}）。请重试。',
     signedInAs: '已登录为',
     signOut: '退出登录',
     importFromCloud: '从Google Drive导入',
@@ -3049,11 +3256,27 @@ const zh: Dictionary = {
     fileAttachment: '文件附件',
     deleteFile: '删除文件',
     pageEntry: '页面条目',
+    openJournal: '打开日记 {title}',
+    newJournal: '新建日记',
+    calendarView: '日历视图',
+    journalSettings: '日记设置',
+    exportJournal: '导出日记',
+    syncJournal: '同步日记',
+    editComment: '编辑评论',
+    deleteComment: '删除评论',
+    openLocation: '在地图中打开位置',
+    removeLocation: '移除位置',
+    editJournalName: '编辑日记名称',
+    changeJournalIcon: '更改日记图标',
+    previousImage: '上一张图片',
+    nextImage: '下一张图片',
   },
   help: {
     title: '帮助',
     body: '如果您需要帮助或想要报告错误，请访问 GitHub 上的 Canto 项目页面。',
     linkText: '打开 GitHub Issues',
+    changelogLoadError: '无法加载更新日志',
+    about: '关于 Canto',
   },
   changelog: {
     title: '更新日志',
@@ -3126,6 +3349,8 @@ const it: Dictionary = {
     confirm: 'Conferma',
     done: 'Fatto',
     skip: 'Salta',
+    error: 'Errore',
+    back: 'Indietro',
   },
   home: {
     title: 'Diari',
@@ -3150,6 +3375,7 @@ const it: Dictionary = {
     passwordExplainBody:
       "Tutti i tuoi diari sono sempre cifrati su questo dispositivo con una chiave unica memorizzata nell'hardware sicuro.\n\nAggiungere una password fornisce un ulteriore livello di cifratura sopra la chiave del dispositivo. Questo significa che anche se qualcuno accede ai file del tuo dispositivo, non potra leggere il tuo diario senza la password.\n\nSe scegli di non impostare una password, i tuoi dati sono comunque cifrati con la chiave del dispositivo — semplicemente non sara richiesta una password per aprirlo.",
     decrypting: 'Decifratura...',
+    loadError: 'Impossibile caricare i tuoi diari.',
   },
   journal: {
     title: 'Pagine',
@@ -3194,6 +3420,12 @@ const it: Dictionary = {
     takeEncryptedPhoto: 'Foto Crittografata',
     cameraPermissionDenied: 'Permesso fotocamera negato',
     unlockRequired: 'Sblocca questo diario prima di salvare.',
+    loadError: 'Impossibile aprire questa pagina.',
+    locationError: 'Impossibile determinare la tua posizione.',
+    editPage: 'Modifica pagina',
+    savePage: 'Salva pagina',
+    deletePage: 'Elimina pagina',
+    addAttachment: 'Aggiungi allegato',
   },
   settings: {
     theme: 'Tema',
@@ -3357,6 +3589,8 @@ const it: Dictionary = {
       'Non è stato possibile creare l’archivio di backup. Controlla lo spazio disponibile e riprova.',
     exportErrorShare: 'Il backup è stato creato ma non è stato possibile condividerlo. Riprova.',
     importPassword: 'Questo backup e crittografato. Inserisci la password:',
+    importPasswordOptional:
+      'Questo backup non è crittografato, ma il diario aveva una password. Inseriscila per mantenere il diario importato protetto da password, oppure salta per importarlo senza.',
     importConflict: 'Un diario con questo nome esiste gia',
     importRename: 'Rinomina diario',
     importSuccess: 'Diario importato con successo',
@@ -3387,6 +3621,7 @@ const it: Dictionary = {
     neverSynced: 'Mai sincronizzato',
     notConfigured: 'Non configurato',
     signInToGoogle: 'Accedi con Google',
+    signInFailed: 'Accesso con Google non riuscito (errore {code}). Riprova.',
     signedInAs: 'Connesso come',
     signOut: 'Esci',
     importFromCloud: 'Importa da Google Drive',
@@ -3436,11 +3671,27 @@ const it: Dictionary = {
     fileAttachment: 'Allegato file',
     deleteFile: 'Elimina file',
     pageEntry: 'Voce della pagina',
+    openJournal: 'Apri diario {title}',
+    newJournal: 'Crea un nuovo diario',
+    calendarView: 'Vista calendario',
+    journalSettings: 'Impostazioni del diario',
+    exportJournal: 'Esporta diario',
+    syncJournal: 'Sincronizza diario',
+    editComment: 'Modifica commento',
+    deleteComment: 'Elimina commento',
+    openLocation: 'Apri la posizione nelle mappe',
+    removeLocation: 'Rimuovi posizione',
+    editJournalName: 'Modifica nome del diario',
+    changeJournalIcon: 'Cambia icona del diario',
+    previousImage: 'Immagine precedente',
+    nextImage: 'Immagine successiva',
   },
   help: {
     title: 'Aiuto',
     body: 'Se hai bisogno di aiuto o vuoi segnalare un bug, visita la pagina del progetto Canto su GitHub.',
     linkText: 'Apri GitHub Issues',
+    changelogLoadError: 'Impossibile caricare il registro delle modifiche',
+    about: 'Informazioni su Canto',
   },
   changelog: {
     title: 'Changelog',

@@ -2,6 +2,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { useTheme } from '@/hooks/useTheme';
 import { useI18n } from '@/hooks/useI18n';
+import { localeFor } from '@/i18n/locale';
 import type { Comment } from 'canto-data';
 
 interface CommentListProps {
@@ -14,7 +15,8 @@ interface CommentListProps {
 
 export function CommentList({ comments, editable, onAdd, onEdit, onDelete }: CommentListProps) {
   const { theme } = useTheme();
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
+  const locale = localeFor(lang);
 
   return (
     <View
@@ -56,8 +58,11 @@ export function CommentList({ comments, editable, onAdd, onEdit, onDelete }: Com
       ) : (
         comments.map((comment) => {
           const dateObj = new Date(comment.date);
-          const dateStr = dateObj.toLocaleDateString();
-          const timeStr = dateObj.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+          const dateStr = dateObj.toLocaleDateString(locale);
+          const timeStr = dateObj.toLocaleTimeString(locale, {
+            hour: '2-digit',
+            minute: '2-digit',
+          });
 
           return (
             <View key={comment.id} style={styles.comment}>
@@ -77,10 +82,20 @@ export function CommentList({ comments, editable, onAdd, onEdit, onDelete }: Com
                 </Text>
                 {editable && (
                   <View style={styles.commentActions}>
-                    <Pressable onPress={() => onEdit(comment)} style={styles.commentAction}>
+                    <Pressable
+                      onPress={() => onEdit(comment)}
+                      style={styles.commentAction}
+                      accessibilityRole="button"
+                      accessibilityLabel={t.a11y.editComment}
+                    >
                       <Feather name="edit-2" size={12} color={theme.colors.textSecondary} />
                     </Pressable>
-                    <Pressable onPress={() => onDelete(comment.id)} style={styles.commentAction}>
+                    <Pressable
+                      onPress={() => onDelete(comment.id)}
+                      style={styles.commentAction}
+                      accessibilityRole="button"
+                      accessibilityLabel={t.a11y.deleteComment}
+                    >
                       <Feather name="trash-2" size={12} color={theme.colors.deleteAction} />
                     </Pressable>
                   </View>

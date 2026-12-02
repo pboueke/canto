@@ -95,7 +95,12 @@ jest.mock('expo-file-system', () => {
   };
 });
 
-jest.mock('expo-sharing', () => ({ shareAsync: jest.fn(async () => {}) }));
+let lastSharedZip = '';
+jest.mock('expo-sharing', () => ({
+  shareAsync: jest.fn(async (uri: string) => {
+    lastSharedZip = filesystem[uri] ?? '';
+  }),
+}));
 jest.mock('../sync/gdrive/api');
 // Readable payloads: the assertions search every stored and uploaded byte for
 // draft text, so the password layer is a passthrough in this suite.
@@ -187,9 +192,10 @@ describe('drafts never leave the device (e2e)', () => {
   it('a full export archive and the journal imported from it contain no draft', async () => {
     await seedJournalWithDraft();
 
+    lastSharedZip = '';
     await exportJournal((await mockStore.getJournal('j1'))!, false);
-    const zipUri = Object.keys(filesystem).find((key) => key.endsWith('.canto.zip'))!;
-    const zip = await JSZip.loadAsync(Buffer.from(filesystem[zipUri], 'base64'));
+    expect(Object.keys(filesystem).some((key) => key.endsWith('.canto.zip'))).toBe(false);
+    const zip = await JSZip.loadAsync(Buffer.from(lastSharedZip, 'base64'));
     const entries = await Promise.all(
       Object.values(zip.files)
         .filter((entry) => !entry.dir)
@@ -200,7 +206,7 @@ describe('drafts never leave the device (e2e)', () => {
     expect(Object.keys(zip.files).some((name) => name.includes('draft'))).toBe(false);
 
     const importUri = '/mock-cache/import.canto.zip';
-    filesystem[importUri] = filesystem[zipUri];
+    filesystem[importUri] = lastSharedZip;
     const imported = await importJournal(importUri, 'Imported');
     expect(await mockStore.listDrafts!(imported.journalId)).toEqual([]);
     const importedPages = (await mockStore.getJournal(imported.journalId))!.pages;

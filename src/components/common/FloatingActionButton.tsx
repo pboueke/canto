@@ -11,6 +11,8 @@ interface FloatingActionButtonProps {
   position?: 'right' | 'left';
   size?: number;
   bottom?: number;
+  /** Required for icon-only buttons: screen readers announce this. */
+  accessibilityLabel?: string;
 }
 
 export function FloatingActionButton({
@@ -22,11 +24,14 @@ export function FloatingActionButton({
   position = 'right',
   size = 50,
   bottom = 30,
+  accessibilityLabel,
 }: FloatingActionButtonProps) {
   const insets = useSafeAreaInsets();
   return (
     <Pressable
       onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel}
       style={[
         styles.button,
         {

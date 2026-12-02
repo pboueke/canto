@@ -1,17 +1,19 @@
 import { useState, useEffect } from 'react';
-import { Image, Platform, StyleSheet, Text, View } from 'react-native';
+import { Image, StyleSheet, Text, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { Feather } from '@expo/vector-icons';
 import { Card } from '@/components/common/Card';
 import { Tag } from '@/components/common/Tag';
 import { useTheme } from '@/hooks/useTheme';
 import { useI18n } from '@/hooks/useI18n';
+import { localeFor } from '@/i18n/locale';
 import { useAttachment } from '@/hooks/useStorage';
 import { enqueueThumbnail } from '@/hooks/useImageQueue';
 import { useJournalKeys } from '@/contexts/JournalKeyContext';
-import type { JournalSettings } from 'canto-data';
+import type { Attachment, JournalSettings } from 'canto-data';
 import type { ListPagePreview } from '@/lib/pagePreview';
 import { LEGACY_ATTACHMENT_MEMORY_LIMIT_BYTES } from '@/lib/storage/attachment-content';
+import type { AttachmentDisplayLease } from '@/lib/attachment-display';
 
 interface PageListItemProps {
   page: ListPagePreview;
@@ -27,11 +29,11 @@ export function PageListItem({
   onThumbnailLoadStart,
 }: PageListItemProps) {
   const { theme } = useTheme();
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const router = useRouter();
   const { getKey } = useJournalKeys();
   const derivedKey = getKey(journalId);
-  const { getAttachment } = useAttachment(derivedKey);
+  const { materializeImage } = useAttachment(derivedKey);
   const [thumbnailUri, setThumbnailUri] = useState<string | null>(null);
 
   const showTags = settings?.previewTags ?? true;
@@ -56,28 +58,42 @@ export function PageListItem({
       page.firstImageSize > LEGACY_ATTACHMENT_MEMORY_LIMIT_BYTES
     )
       return;
+    const controller = new AbortController();
+    let activeHandle: AttachmentDisplayLease | null = null;
+    const syntheticAttachment: Attachment = {
+      id: `thumb-${page.id}`,
+      path: page.firstImage,
+      name: `thumb-${page.id}.jpg`,
+      type: 'image',
+      encrypted: page.firstImageEncrypted ?? false,
+      deleted: false,
+      size: page.firstImageSize,
+    };
     const cancel = enqueueThumbnail(
       page.id,
       async () => {
         onThumbnailLoadStart?.(page.id);
-        const data = await getAttachment(page.firstImage!, page.firstImageEncrypted ?? false);
-        if (!data) return null;
-        if (Platform.OS === 'web') {
-          return `data:image/jpeg;base64,${data}`;
+        const handle = await materializeImage(syntheticAttachment, controller.signal);
+        if (!handle) return null;
+        if (controller.signal.aborted) {
+          handle.release();
+          return null;
         }
-        // Native: write to cache file for better memory management
-        const { Paths, File: ExpoFile } = require('expo-file-system');
-        const tmpFile = new ExpoFile(Paths.cache, `thumb-${page.id}.jpg`);
-        if (!tmpFile.exists) tmpFile.create({ intermediates: true });
-        tmpFile.write(data, { encoding: 'base64' });
-        return tmpFile.uri;
+        activeHandle = handle;
+        return handle.uri;
       },
       (uri) => {
         if (uri) setThumbnailUri(uri);
       },
     );
-    return cancel;
+    return () => {
+      controller.abort();
+      cancel();
+      activeHandle?.release();
+      activeHandle = null;
+    };
   }, [
+    page.id,
     page.thumbnail,
     page.firstImage,
     page.firstImageEncrypted,
@@ -85,15 +101,16 @@ export function PageListItem({
     page.firstImageSize,
     showThumbnail,
     derivedKey,
-    getAttachment,
+    materializeImage,
     onThumbnailLoadStart,
   ]);
 
   const dateObj = new Date(page.date);
-  const dateStr = dateObj.toLocaleDateString();
+  const locale = localeFor(lang);
+  const dateStr = dateObj.toLocaleDateString(locale);
   const timeStr = use24h
-    ? dateObj.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })
-    : dateObj.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    ? dateObj.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit', hour12: false })
+    : dateObj.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' });
 
   return (
     <Card

@@ -1,6 +1,7 @@
 import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { useTheme } from '@/hooks/useTheme';
+import { getContrastText } from '@/styles/themes';
 import { PrivacyShield } from '@/components/common/PrivacyShield';
 
 interface DataIntegrityWarningAction {
@@ -33,9 +34,9 @@ export function DataIntegrityWarningModal({
   function buttonColors(variant: DataIntegrityWarningAction['variant']) {
     switch (variant) {
       case 'primary':
-        return { bg: theme.colors.primary, text: theme.colors.foreground };
+        return { bg: theme.colors.primary, text: getContrastText(theme.colors.primary) };
       case 'destructive':
-        return { bg: theme.colors.error, text: '#fff' };
+        return { bg: theme.colors.error, text: getContrastText(theme.colors.error) };
       case 'secondary':
       default:
         return { bg: theme.colors.highlight, text: theme.colors.text };

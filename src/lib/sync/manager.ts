@@ -3,17 +3,35 @@ import { Platform } from 'react-native';
 import {
   SyncEngine,
   isSyncCancelledError,
+  isSyncIncompleteError,
   isSyncPasswordChangedElsewhereError,
   SyncCancelledError,
 } from './engine';
 import type { LocalStore } from '@/lib/storage/types';
 import type { RemoteStore, SyncErrorCode, SyncResult, SyncRunOutcome } from './types';
-import { deriveKey, DEFAULT_KDF_ITERATIONS } from '@/lib/encryption/password';
-import { base64ToUint8 } from '@/lib/encryption/utils';
+import { deriveKey, journalKdfIterations } from '@/lib/encryption/password';
+import { base64ToUint8, releaseAndZeroAesKey } from '@/lib/encryption/utils';
+import { assertUsableDerivedKey } from '@/lib/storage/integrity';
 import { RendererWorkLedger } from './renderer-work-ledger';
 
 const LAST_SYNC_PREFIX = 'canto:lastSync:';
 const LAST_REMOTE_SALT_PREFIX = 'canto:lastRemoteSalt:';
+const LAST_METADATA_DIGEST_PREFIX = 'canto:lastMetadataDigest:';
+
+/** A secure journal has no usable key in memory; it must be unlocked first. */
+export class SyncJournalLockedError extends Error {
+  constructor() {
+    super('This journal is locked. Unlock it to sync.');
+    this.name = 'SyncJournalLockedError';
+  }
+}
+
+function syncErrorCode(error: unknown): SyncErrorCode | undefined {
+  if (isSyncPasswordChangedElsewhereError(error)) return 'password-changed-elsewhere';
+  if (error instanceof SyncJournalLockedError) return 'journal-locked';
+  if (isSyncIncompleteError(error)) return 'download-failed';
+  return undefined;
+}
 
 export type SyncStatus = 'idle' | 'syncing' | 'checkpointed' | 'error';
 
@@ -38,6 +56,9 @@ export class SyncManager {
   private debounceTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private abortControllers = new Map<string, AbortController>();
   private listeners = new Set<() => void>();
+  /** Debounced runs that fired while their journal was already syncing. */
+  private requeued = new Map<string, { accessToken: string; derivedKey?: Uint8Array }>();
+  private accessTokenRefresher: (() => Promise<string | null>) | undefined;
   private readonly rendererWorkLedger: RendererWorkLedger | undefined;
 
   constructor(
@@ -66,7 +87,11 @@ export class SyncManager {
     );
   }
 
-  /** sessionStorage survives reloads but is discarded with a fully closed tab. */
+  /**
+   * The ledger lives in sessionStorage: it survives a reload (which may reuse
+   * the same renderer process and its native allocations) and is discarded
+   * only when the tab is fully closed.
+   */
   private hasWebCheckpoint(): boolean {
     return this.rendererWorkLedger?.requiresFreshRenderer === true;
   }
@@ -76,23 +101,36 @@ export class SyncManager {
     this.notify();
   }
 
+  /**
+   * Install the one credential refresher shared by manual and debounced runs.
+   * It is owned by the manager, so a finishing run can never remove the
+   * protection another concurrent run still relies on.
+   */
+  setAccessTokenRefresher(refresher: (() => Promise<string | null>) | undefined): void {
+    this.accessTokenRefresher = refresher;
+    this.store.setAccessTokenRefresher?.(refresher);
+  }
+
   async connectWithToken(
     accessToken: string,
     refreshAccessToken?: () => Promise<string | null>,
   ): Promise<void> {
-    // `runJournalSync` installs its refresher before reconnecting through this
-    // method. An ordinary reconnect must not clear that in-flight protection.
-    if (refreshAccessToken) this.store.setAccessTokenRefresher?.(refreshAccessToken);
+    if (refreshAccessToken) this.setAccessTokenRefresher(refreshAccessToken);
     await this.store.connect({ accessToken });
   }
 
+  /** Sign-out: stop every running or pending sync before dropping credentials. */
   async disconnect(): Promise<void> {
+    this.dispose();
+    this.accessTokenRefresher = undefined;
+    this.store.setAccessTokenRefresher?.(undefined);
     await this.store.disconnect();
   }
 
   /** Cancel a running or pending sync without altering its remote backup. */
   cancelSync(journalId: string): void {
     this.abortControllers.get(journalId)?.abort();
+    this.requeued.delete(journalId);
 
     const timer = this.debounceTimers.get(journalId);
     if (timer) {
@@ -111,6 +149,7 @@ export class SyncManager {
     for (const journalId of new Set([
       ...this.abortControllers.keys(),
       ...this.debounceTimers.keys(),
+      ...this.requeued.keys(),
     ])) {
       this.cancelSync(journalId);
     }
@@ -139,6 +178,7 @@ export class SyncManager {
     this.cancelSync(journalId);
     await AsyncStorage.removeItem(LAST_SYNC_PREFIX + journalId);
     await AsyncStorage.removeItem(LAST_REMOTE_SALT_PREFIX + journalId);
+    await AsyncStorage.removeItem(LAST_METADATA_DIGEST_PREFIX + journalId);
     this.states.delete(journalId);
     this.notify();
   }
@@ -174,58 +214,53 @@ export class SyncManager {
       if (controller.signal.aborted) throw new SyncCancelledError();
     };
     const isCurrentRun = () => this.abortControllers.get(journalId) === controller;
+    let lastSynced: number | null = null;
+    let ownedSyncKey: Uint8Array | undefined;
 
-    // Load last sync time
-    const lastSyncStr = await AsyncStorage.getItem(LAST_SYNC_PREFIX + journalId);
-    if (controller.signal.aborted) {
-      this.abortControllers.delete(journalId);
-      this.locks.delete(journalId);
-      return null;
-    }
-    const lastSynced = lastSyncStr ? parseInt(lastSyncStr, 10) : null;
-    if (this.hasWebCheckpoint()) {
-      this.setState(journalId, {
-        status: 'checkpointed',
-        lastSynced,
-        requiresFreshRenderer: true,
-      });
-      this.abortControllers.delete(journalId);
-      this.locks.delete(journalId);
-      return null;
-    }
-
-    // Load last-known remote salt — used by engine to disambiguate "I changed
-    // password locally" (push) from "another device changed password" (abort).
-    const previousRemoteSalt =
-      (await AsyncStorage.getItem(LAST_REMOTE_SALT_PREFIX + journalId)) ?? undefined;
-    if (controller.signal.aborted) {
-      this.abortControllers.delete(journalId);
-      this.locks.delete(journalId);
-      return null;
-    }
-
-    this.setState(journalId, { status: 'syncing', lastSynced });
     try {
+      // Load last sync time
+      const lastSyncStr = await AsyncStorage.getItem(LAST_SYNC_PREFIX + journalId);
+      throwIfCancelled();
+      lastSynced = lastSyncStr ? parseInt(lastSyncStr, 10) : null;
+
+      // Load last-known remote salt — used by engine to disambiguate "I changed
+      // password locally" (push) from "another device changed password" (abort).
+      const previousRemoteSalt =
+        (await AsyncStorage.getItem(LAST_REMOTE_SALT_PREFIX + journalId)) ?? undefined;
+      const previousMetadataDigest =
+        (await AsyncStorage.getItem(LAST_METADATA_DIGEST_PREFIX + journalId)) ?? undefined;
+      throwIfCancelled();
+
+      this.setState(journalId, { status: 'syncing', lastSynced });
       await this.connectWithToken(accessToken);
       throwIfCancelled();
       const engine = new SyncEngine(this.local, this.store);
 
-      // Ensure we always have a sync key. For password-protected journals the
-      // caller provides derivedKey. For non-secure journals we derive a key
-      // from the journal's salt with an empty password — this protects data
-      // on GDrive against passive scraping.
-      let syncKey = derivedKey;
-      if (!syncKey) {
+      // Ensure we always have a private copy of the sync key so in-place
+      // zeroing in JournalKeyContext cannot turn an active sync into zero-key
+      // ciphertext. Zero our private copy in finally.
+      if (derivedKey) {
+        assertUsableDerivedKey(derivedKey);
+        ownedSyncKey = new Uint8Array(derivedKey);
+      } else {
         const journals = await this.local.listJournals();
         throwIfCancelled();
         const journal = journals.find((j) => j.id === journalId);
+        // Only a non-secure journal has an empty-password sync key; a secure
+        // journal without its key fails closed instead of guessing one.
+        if (journal?.secure) throw new SyncJournalLockedError();
         if (journal?.salt) {
           const saltBytes = base64ToUint8(journal.salt);
-          syncKey = await deriveKey('', saltBytes, journal.kdfIterations ?? DEFAULT_KDF_ITERATIONS);
+          ownedSyncKey = await deriveKey(
+            '',
+            saltBytes,
+            journalKdfIterations(journal.kdfIterations),
+          );
         } else {
           throw new Error(`[Sync] Journal ${journalId} has no salt — cannot derive sync key`);
         }
       }
+      const syncKey = ownedSyncKey;
 
       // Catalog-based no-op sync can compare hundreds of entries without an
       // await between them. Emitting a React state update for each comparison
@@ -250,11 +285,10 @@ export class SyncManager {
         },
         previousRemoteSalt,
         controller.signal,
-        this.webCheckpointing
-          ? {
-              rendererWorkLedger: this.rendererWorkLedger,
-            }
-          : undefined,
+        {
+          previousMetadataDigest,
+          ...(this.webCheckpointing ? { rendererWorkLedger: this.rendererWorkLedger } : {}),
+        },
       );
       throwIfCancelled();
       if (result.checkpointed) {
@@ -272,7 +306,7 @@ export class SyncManager {
       // We re-fetch the registry to get the current state (which may have just been
       // updated by our sync if a key rotation happened).
       try {
-        const remoteJournals = await this.store.listRemoteJournals();
+        const remoteJournals = await this.store.listRemoteJournals(controller.signal);
         throwIfCancelled();
         const updatedRemote = remoteJournals.find((j) => j.id === journalId);
         if (updatedRemote?.salt) {
@@ -284,10 +318,17 @@ export class SyncManager {
           );
         }
       } catch (err) {
-        if (isSyncCancelledError(err)) throw err;
+        if (isSyncCancelledError(err) || controller.signal.aborted) throw err;
         // Non-fatal: missing salt record means next sync defaults to "no history" mode.
-        // Log so it's visible in Sentry/console when debugging unexpected sync behavior.
-        console.warn(`[Canto] Failed to record remote salt for ${journalId}:`, err);
+        console.warn(`[Canto] Failed to record remote salt for ${journalId}:`, errorName(err));
+      }
+      if (result.metadataDigest) {
+        await this.persistForRun(
+          LAST_METADATA_DIGEST_PREFIX + journalId,
+          result.metadataDigest,
+          controller,
+          isCurrentRun,
+        );
       }
 
       const now = Date.now();
@@ -313,25 +354,35 @@ export class SyncManager {
         return null;
       }
 
+      // Error text is shown in the UI and logs: engine/storage messages carry
+      // ids, never journal titles, file names, or paths. The stack is kept
+      // for the debug surface only.
       const message = err instanceof Error ? err.message : String(err);
       const stack = err instanceof Error ? err.stack : undefined;
-      const errorCode: SyncErrorCode | undefined = isSyncPasswordChangedElsewhereError(err)
-        ? 'password-changed-elsewhere'
-        : undefined;
-      console.error(`[Canto] Sync failed for ${journalId}:`, err);
+      console.error(`[Canto] Sync failed for ${journalId}:`, errorName(err));
       this.setState(journalId, {
         status: 'error',
         lastSynced: lastSynced ?? null,
         error: message,
-        errorCode,
+        errorCode: syncErrorCode(err),
         errorStack: stack,
         requiresFreshRenderer: this.hasWebCheckpoint(),
       });
       return null;
     } finally {
+      if (ownedSyncKey) releaseAndZeroAesKey(ownedSyncKey);
       if (isCurrentRun()) this.abortControllers.delete(journalId);
       this.locks.delete(journalId);
+      this.runRequeued(journalId);
     }
+  }
+
+  /** Start a debounced run that arrived while this journal was locked. */
+  private runRequeued(journalId: string): void {
+    const pending = this.requeued.get(journalId);
+    if (!pending) return;
+    this.requeued.delete(journalId);
+    void this.syncJournal(journalId, pending.accessToken, pending.derivedKey);
   }
 
   /**
@@ -347,24 +398,18 @@ export class SyncManager {
   ): Promise<SyncRunOutcome> {
     if (this.locks.has(journalId)) return { kind: 'already-running' };
 
-    this.store.setAccessTokenRefresher?.(refreshAccessToken);
-    try {
-      const result = await this.syncJournal(journalId, accessToken, derivedKey);
-      if (result) {
-        return result.checkpointed
-          ? { kind: 'checkpointed', result }
-          : { kind: 'completed', result };
-      }
-
-      const state = this.getState(journalId);
-      if (state.status === 'checkpointed' || state.requiresFreshRenderer) {
-        return { kind: 'checkpointed' };
-      }
-      if (state.status === 'error') return { kind: 'failed', errorCode: state.errorCode };
-      return { kind: 'cancelled' };
-    } finally {
-      this.store.setAccessTokenRefresher?.(undefined);
+    if (refreshAccessToken) this.setAccessTokenRefresher(refreshAccessToken);
+    const result = await this.syncJournal(journalId, accessToken, derivedKey);
+    if (result) {
+      return result.checkpointed ? { kind: 'checkpointed', result } : { kind: 'completed', result };
     }
+
+    const state = this.getState(journalId);
+    if (state.status === 'error') return { kind: 'failed', errorCode: state.errorCode };
+    if (state.status === 'checkpointed' || state.requiresFreshRenderer) {
+      return { kind: 'checkpointed' };
+    }
+    return { kind: 'cancelled' };
   }
 
   scheduleSyncDebounced(
@@ -373,23 +418,18 @@ export class SyncManager {
     derivedKey?: Uint8Array,
     delayMs = 5000,
   ) {
-    if (this.hasWebCheckpoint()) {
-      const state = this.getState(journalId);
-      this.setState(journalId, {
-        status: 'checkpointed',
-        lastSynced: state.lastSynced,
-        requiresFreshRenderer: true,
-      });
-      return;
-    }
     const existing = this.debounceTimers.get(journalId);
     if (existing) clearTimeout(existing);
 
     const timer = setTimeout(() => {
       this.debounceTimers.delete(journalId);
-      this.syncJournal(journalId, accessToken, derivedKey).catch(() => {
-        // Error already captured in state via syncJournal's catch block
-      });
+      // A run already in progress started from an older snapshot; run once
+      // more after it releases the lock instead of dropping these edits.
+      if (this.locks.has(journalId)) {
+        this.requeued.set(journalId, { accessToken, derivedKey });
+        return;
+      }
+      void this.syncJournal(journalId, accessToken, derivedKey);
     }, delayMs);
     this.debounceTimers.set(journalId, timer);
   }
@@ -402,4 +442,8 @@ export class SyncManager {
   getRemoteStore(): RemoteStore {
     return this.store;
   }
+}
+
+function errorName(error: unknown): string {
+  return error instanceof Error ? error.name : 'Error';
 }

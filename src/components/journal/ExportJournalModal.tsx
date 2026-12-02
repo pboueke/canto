@@ -1,8 +1,9 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Modal, Pressable, StyleSheet, Switch, Text, View } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { useTheme } from '@/hooks/useTheme';
 import { useI18n } from '@/hooks/useI18n';
+import { useJournalKeys } from '@/contexts/JournalKeyContext';
 import { getLocalStore } from '@/hooks/useStorage';
 import { exportJournal, isExportError, type ExportProgress } from '@/lib/backup';
 import { StorageIntegrityError } from '@/lib/storage/integrity';
@@ -41,6 +42,9 @@ const progressStyles = StyleSheet.create({
   },
 });
 
+/** Keep-alive cadence while an export runs (well under the shortest auto-lock). */
+const EXPORT_ACTIVITY_INTERVAL_MS = 10_000;
+
 interface ExportJournalModalProps {
   visible: boolean;
   journal: Omit<JournalContent, 'pages'>;
@@ -56,15 +60,28 @@ export function ExportJournalModal({
 }: ExportJournalModalProps) {
   const { theme } = useTheme();
   const { t } = useI18n();
+  const { touchActivity } = useJournalKeys();
 
   const [encrypted, setEncrypted] = useState(journal.secure);
   const [exporting, setExporting] = useState(false);
+  // Read at call time: a close requested mid-export must see the live flag.
+  const exportingRef = useRef(false);
   const [progress, setProgress] = useState<ExportProgress | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  // A journal that gains or loses its password defaults its export to match.
+  useEffect(() => {
+    if (!exportingRef.current) setEncrypted(journal.secure);
+  }, [journal.secure]);
+
   async function handleExport() {
+    touchActivity();
+    exportingRef.current = true;
     setExporting(true);
     setError(null);
+    // Loading every page can take longer than the inactivity timeout before
+    // the first progress callback; the export is an active user operation.
+    const activityTimer = setInterval(touchActivity, EXPORT_ACTIVITY_INTERVAL_MS);
     await new Promise((r) => setTimeout(r, 100));
     try {
       // Export is a deliberate full-data workflow. Keep the modal shell fast
@@ -72,7 +89,11 @@ export function ExportJournalModal({
       const store = await getLocalStore();
       const fullJournal = await store.getJournal(journal.id, derivedKey ?? undefined);
       if (!fullJournal) throw new Error(t.backup.exportError);
-      await exportJournal(fullJournal, encrypted, derivedKey ?? undefined, setProgress);
+      await exportJournal(fullJournal, encrypted, derivedKey ?? undefined, (p) => {
+        touchActivity();
+        setProgress(p);
+      });
+      exportingRef.current = false;
       handleClose();
     } catch (err) {
       console.error('[Canto] Export failed:', err);
@@ -91,13 +112,15 @@ export function ExportJournalModal({
         setError(t.backup.exportError);
       }
     } finally {
+      clearInterval(activityTimer);
+      exportingRef.current = false;
       setExporting(false);
       setProgress(null);
     }
   }
 
   function handleClose() {
-    if (exporting) return;
+    if (exportingRef.current) return;
     setEncrypted(journal.secure);
     setError(null);
     setProgress(null);
@@ -185,6 +208,7 @@ export function ExportJournalModal({
                     {t.backup.includeEncryption}
                   </Text>
                   <Switch
+                    accessibilityLabel={t.backup.includeEncryption}
                     value={encrypted}
                     onValueChange={setEncrypted}
                     trackColor={{ false: theme.colors.border, true: theme.colors.primary }}

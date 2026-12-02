@@ -18,9 +18,75 @@ interface InternalZipStream {
   pause(): InternalZipStream;
 }
 
+export const MAX_ZIP_ENTRIES = 10_000;
+export const MAX_ZIP_UNCOMPRESSED_BYTES = 2 * 1024 * 1024 * 1024;
+export const MAX_ZIP_COMPRESSION_RATIO = 200;
+export const MAX_ZIP_JSON_ENTRY_BYTES = 4 * 1024 * 1024;
+export const MAX_LEGACY_ENCRYPTED_ATTACHMENT_BYTES = 32 * 1024 * 1024;
+
 interface StreamableZipEntry extends JSZip.JSZipObject {
-  _data?: { uncompressedSize?: number };
+  _data?: { uncompressedSize?: number; compressedSize?: number };
   internalStream?(type: 'uint8array'): InternalZipStream;
+}
+
+/**
+ * Inspect central-directory metadata across the entire JSZip archive before
+ * inflating any entry, matching Android's CantoArchiveModule ZIP bomb caps.
+ */
+export function validateZipArchiveBounds(zip: JSZip): void {
+  const entries = Object.values(zip.files);
+  if (entries.length > MAX_ZIP_ENTRIES) {
+    throw new Error('Archive contains too many entries');
+  }
+  let totalUncompressed = 0;
+  for (const rawEntry of entries) {
+    const entry = rawEntry as StreamableZipEntry;
+    if (
+      !entry.name ||
+      entry.name.startsWith('/') ||
+      entry.name.includes('\\') ||
+      entry.name.includes('\0')
+    ) {
+      throw new Error(`Unsafe ZIP entry name: ${entry.name}`);
+    }
+    const segments = entry.name.replace(/\/$/, '').split('/');
+    if (segments.some((segment) => segment === '.' || segment === '..' || segment === '')) {
+      throw new Error(`Unsafe ZIP entry name: ${entry.name}`);
+    }
+    if (entry.dir) continue;
+    const data = entry._data;
+    if (!data) continue;
+    const uncompressed = data.uncompressedSize;
+    const compressed = data.compressedSize;
+    if (uncompressed !== undefined && (!Number.isSafeInteger(uncompressed) || uncompressed < 0)) {
+      throw new Error(`ZIP entry has invalid uncompressed size: ${entry.name}`);
+    }
+    if (compressed !== undefined && (!Number.isSafeInteger(compressed) || compressed < 0)) {
+      throw new Error(`ZIP entry has invalid compressed size: ${entry.name}`);
+    }
+    if (uncompressed !== undefined && compressed !== undefined) {
+      if (compressed === 0 && uncompressed > 0) {
+        throw new Error(`ZIP entry compression ratio exceeds limit: ${entry.name}`);
+      }
+      if (compressed > 0 && uncompressed / compressed > MAX_ZIP_COMPRESSION_RATIO) {
+        throw new Error(`ZIP entry compression ratio exceeds limit: ${entry.name}`);
+      }
+    }
+    if (uncompressed !== undefined) {
+      totalUncompressed += uncompressed;
+      if (totalUncompressed > MAX_ZIP_UNCOMPRESSED_BYTES) {
+        throw new Error('Archive uncompressed size exceeds limit');
+      }
+    }
+  }
+}
+
+/** Enforce the 4 MiB cap on JSON entries (manifest, journal, settings, pages) before inflating. */
+export function assertJsonEntrySize(entry: JSZip.JSZipObject): void {
+  const size = (entry as StreamableZipEntry)._data?.uncompressedSize;
+  if (size !== undefined && size > MAX_ZIP_JSON_ENTRY_BYTES) {
+    throw new Error(`ZIP JSON entry exceeds limit: ${entry.name}`);
+  }
 }
 
 /** Read ZIP central-directory metadata without inflating the attachment. */
@@ -34,11 +100,16 @@ export function zipAttachmentByteLength(entry: JSZip.JSZipObject): number {
 
 /**
  * Validate the v1 entry's directory metadata before the intentional
- * compatibility materialization described above. Kept as a named boundary so
- * a future framed archive format can replace it without changing importers.
+ * compatibility materialization described above. Enforce the 32 MiB cap
+ * matching Android's native importer.
  */
 export function assertEncryptedAttachmentCanBeRead(entry: JSZip.JSZipObject): void {
-  zipAttachmentByteLength(entry);
+  const size = zipAttachmentByteLength(entry);
+  if (size > MAX_LEGACY_ENCRYPTED_ATTACHMENT_BYTES) {
+    throw new Error(
+      `Encrypted legacy backup contains an attachment too large to import safely: ${entry.name}`,
+    );
+  }
 }
 
 /**

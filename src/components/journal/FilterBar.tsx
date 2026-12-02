@@ -5,7 +5,9 @@ import { Feather } from '@expo/vector-icons';
 const DateTimePicker =
   Platform.OS !== 'web' ? require('@react-native-community/datetimepicker').default : null;
 import { useTheme } from '@/hooks/useTheme';
+import { fromLocalDateInputValue, openInputPicker, toLocalDateInputValue } from '@/lib/web-input';
 import { useI18n } from '@/hooks/useI18n';
+import { localeFor } from '@/i18n/locale';
 import { getContrastText } from '@/styles/themes';
 import type { Filter } from 'canto-data';
 import { FilterModal } from './FilterModal';
@@ -34,7 +36,8 @@ export function FilterBar({
   onClearFilters,
 }: FilterBarProps) {
   const { theme } = useTheme();
-  const { t } = useI18n();
+  const onPrimary = getContrastText(theme.colors.primary);
+  const { t, lang } = useI18n();
   const [showFilterModal, setShowFilterModal] = useState(false);
   const dateStartRef = useRef<HTMLInputElement>(null);
   const dateEndRef = useRef<HTMLInputElement>(null);
@@ -72,10 +75,10 @@ export function FilterBar({
     onSetQuery('');
   }, [onSetQuery]);
 
+  // Same format as the page list (PageListItem), in the app language.
   const formatDate = (iso: string | undefined) => {
     if (!iso) return null;
-    const d = new Date(iso);
-    return `${d.getDate()}/${d.getMonth() + 1}`;
+    return new Date(iso).toLocaleDateString(localeFor(lang));
   };
 
   return (
@@ -136,7 +139,7 @@ export function FilterBar({
           ]}
           onPress={() => {
             if (Platform.OS === 'web' && dateStartRef.current) {
-              dateStartRef.current.showPicker();
+              openInputPicker(dateStartRef.current);
             } else {
               setShowDateStart(true);
             }
@@ -145,13 +148,13 @@ export function FilterBar({
           <Feather
             name="calendar"
             size={13}
-            color={filter.dateStart ? '#fff' : theme.colors.textSecondary}
+            color={filter.dateStart ? onPrimary : theme.colors.textSecondary}
           />
           <Text
             style={[
               styles.dateLabel,
               {
-                color: filter.dateStart ? '#fff' : theme.colors.textSecondary,
+                color: filter.dateStart ? onPrimary : theme.colors.textSecondary,
                 fontFamily: theme.fonts.light,
               },
             ]}
@@ -160,7 +163,7 @@ export function FilterBar({
           </Text>
           {filter.dateStart && (
             <Pressable hitSlop={8} onPress={() => onSetDateStart(undefined)}>
-              <Feather name="x" size={10} color="#fff" />
+              <Feather name="x" size={10} color={onPrimary} />
             </Pressable>
           )}
         </Pressable>
@@ -175,7 +178,7 @@ export function FilterBar({
           ]}
           onPress={() => {
             if (Platform.OS === 'web' && dateEndRef.current) {
-              dateEndRef.current.showPicker();
+              openInputPicker(dateEndRef.current);
             } else {
               setShowDateEnd(true);
             }
@@ -184,13 +187,13 @@ export function FilterBar({
           <Feather
             name="calendar"
             size={13}
-            color={filter.dateEnd ? '#fff' : theme.colors.textSecondary}
+            color={filter.dateEnd ? onPrimary : theme.colors.textSecondary}
           />
           <Text
             style={[
               styles.dateLabel,
               {
-                color: filter.dateEnd ? '#fff' : theme.colors.textSecondary,
+                color: filter.dateEnd ? onPrimary : theme.colors.textSecondary,
                 fontFamily: theme.fonts.light,
               },
             ]}
@@ -199,7 +202,7 @@ export function FilterBar({
           </Text>
           {filter.dateEnd && (
             <Pressable hitSlop={8} onPress={() => onSetDateEnd(undefined)}>
-              <Feather name="x" size={10} color="#fff" />
+              <Feather name="x" size={10} color={onPrimary} />
             </Pressable>
           )}
         </Pressable>
@@ -222,22 +225,27 @@ export function FilterBar({
         <View style={styles.badgeRow}>
           {filter.properties.hasImage && (
             <View style={[styles.badge, { backgroundColor: theme.colors.primary }]}>
-              <Feather name="image" size={11} color="#fff" />
+              <Feather name="image" size={11} color={onPrimary} />
             </View>
           )}
           {filter.properties.hasFile && (
             <View style={[styles.badge, { backgroundColor: theme.colors.primary }]}>
-              <Feather name="paperclip" size={11} color="#fff" />
+              <Feather name="paperclip" size={11} color={onPrimary} />
             </View>
           )}
           {filter.properties.hasLocation && (
             <View style={[styles.badge, { backgroundColor: theme.colors.primary }]}>
-              <Feather name="map-pin" size={11} color="#fff" />
+              <Feather name="map-pin" size={11} color={onPrimary} />
             </View>
           )}
           {filter.properties.tags.length > 0 && (
             <View style={[styles.badge, { backgroundColor: theme.colors.tag.active }]}>
-              <Text style={[styles.badgeText, { fontFamily: theme.fonts.bold }]}>
+              <Text
+                style={[
+                  styles.badgeText,
+                  { color: getContrastText(theme.colors.tag.active), fontFamily: theme.fonts.bold },
+                ]}
+              >
                 {filter.properties.tags.length} tag{filter.properties.tags.length > 1 ? 's' : ''}
               </Text>
             </View>
@@ -250,18 +258,22 @@ export function FilterBar({
           <input
             ref={dateStartRef}
             type="date"
-            value={filter.dateStart ? new Date(filter.dateStart).toISOString().slice(0, 10) : ''}
+            value={filter.dateStart ? toLocalDateInputValue(new Date(filter.dateStart)) : ''}
             onChange={(e) => {
-              if (e.target.value) onSetDateStart(new Date(e.target.value).toISOString());
+              if (e.target.value) {
+                onSetDateStart(fromLocalDateInputValue(e.target.value).toISOString());
+              }
             }}
             style={{ position: 'absolute', opacity: 0, width: 0, height: 0 }}
           />
           <input
             ref={dateEndRef}
             type="date"
-            value={filter.dateEnd ? new Date(filter.dateEnd).toISOString().slice(0, 10) : ''}
+            value={filter.dateEnd ? toLocalDateInputValue(new Date(filter.dateEnd)) : ''}
             onChange={(e) => {
-              if (e.target.value) onSetDateEnd(new Date(e.target.value).toISOString());
+              if (e.target.value) {
+                onSetDateEnd(fromLocalDateInputValue(e.target.value).toISOString());
+              }
             }}
             style={{ position: 'absolute', opacity: 0, width: 0, height: 0 }}
           />
@@ -273,9 +285,10 @@ export function FilterBar({
           value={filter.dateStart ? new Date(filter.dateStart) : new Date()}
           mode="date"
           display="calendar"
-          onChange={(_e: unknown, date?: Date) => {
+          onChange={(event: { type?: string }, date?: Date) => {
             setShowDateStart(false);
-            if (date) onSetDateStart(date.toISOString());
+            // Android reports Back/cancel as 'dismissed' with the current value.
+            if (event?.type === 'set' && date) onSetDateStart(date.toISOString());
           }}
         />
       )}
@@ -285,9 +298,10 @@ export function FilterBar({
           value={filter.dateEnd ? new Date(filter.dateEnd) : new Date()}
           mode="date"
           display="calendar"
-          onChange={(_e: unknown, date?: Date) => {
+          onChange={(event: { type?: string }, date?: Date) => {
             setShowDateEnd(false);
-            if (date) onSetDateEnd(date.toISOString());
+            // Android reports Back/cancel as 'dismissed' with the current value.
+            if (event?.type === 'set' && date) onSetDateEnd(date.toISOString());
           }}
         />
       )}
@@ -372,7 +386,6 @@ const styles = StyleSheet.create({
     gap: 3,
   },
   badgeText: {
-    color: '#fff',
     fontSize: 10,
   },
 });

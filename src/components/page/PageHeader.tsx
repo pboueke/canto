@@ -3,6 +3,7 @@ import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Feather } from '@expo/vector-icons';
 import { useTheme } from '@/hooks/useTheme';
+import { openInputPicker, toLocalDateInputValue } from '@/lib/web-input';
 import { BackButton } from '@/components/common/BackButton';
 
 // Only import native DateTimePicker on non-web platforms
@@ -36,9 +37,11 @@ export function PageHeader({
 
   const currentDate = dateValue ?? new Date();
 
-  const handleDateChange = (_event: DateTimePickerEvent, selectedDate?: Date) => {
+  // Android reports Back/cancel as 'dismissed' with the current value, which
+  // must not change the page date (or mark the page as changed).
+  const handleDateChange = (event: DateTimePickerEvent, selectedDate?: Date) => {
     setShowDatePicker(Platform.OS === 'ios');
-    if (selectedDate && onDateChange) {
+    if (event?.type === 'set' && selectedDate && onDateChange) {
       const merged = new Date(currentDate);
       merged.setFullYear(
         selectedDate.getFullYear(),
@@ -49,9 +52,9 @@ export function PageHeader({
     }
   };
 
-  const handleTimeChange = (_event: DateTimePickerEvent, selectedDate?: Date) => {
+  const handleTimeChange = (event: DateTimePickerEvent, selectedDate?: Date) => {
     setShowTimePicker(Platform.OS === 'ios');
-    if (selectedDate && onDateChange) {
+    if (event?.type === 'set' && selectedDate && onDateChange) {
       const merged = new Date(currentDate);
       merged.setHours(selectedDate.getHours(), selectedDate.getMinutes());
       onDateChange(merged);
@@ -114,7 +117,7 @@ export function PageHeader({
         <Pressable
           onPress={() => {
             if (Platform.OS === 'web' && dateInputRef.current) {
-              dateInputRef.current.showPicker();
+              openInputPicker(dateInputRef.current);
             } else {
               setShowDatePicker(true);
             }
@@ -130,7 +133,7 @@ export function PageHeader({
         <Pressable
           onPress={() => {
             if (Platform.OS === 'web' && timeInputRef.current) {
-              timeInputRef.current.showPicker();
+              openInputPicker(timeInputRef.current);
             } else {
               setShowTimePicker(true);
             }
@@ -147,7 +150,7 @@ export function PageHeader({
           <input
             ref={dateInputRef}
             type="date"
-            value={currentDate.toISOString().slice(0, 10)}
+            value={toLocalDateInputValue(currentDate)}
             onChange={(e) => {
               const val = e.target.value;
               if (!val) return;

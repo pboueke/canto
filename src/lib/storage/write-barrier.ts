@@ -14,12 +14,6 @@ export class DeviceKeyWriteBarrier {
   private operationsDrained: (() => void) | undefined;
   private rotationWaiters: (() => void)[] = [];
   /**
-   * Reentrancy depth of guarded writes. A writer may call a guarded reader
-   * method (deletePage -> getPage); that read must never wait for the rotation
-   * that is itself waiting for the active writer, or the pair deadlocks.
-   */
-  private guardedWriteDepth = 0;
-  /**
    * Serializes mutations (index/catalog/metadata/page/journal writes) so no
    * last-writer-wins snapshot can silently drop another committed mutation.
    * Reads are never queued behind writes; only device-key rotation is.
@@ -36,10 +30,6 @@ export class DeviceKeyWriteBarrier {
     this.sealed = true;
   }
 
-  private isInsideGuardedWrite(): boolean {
-    return this.guardedWriteDepth > 0;
-  }
-
   private waitForRotation(): Promise<void> {
     return new Promise<void>((resolve) => {
       this.rotationWaiters.push(resolve);
@@ -53,10 +43,24 @@ export class DeviceKeyWriteBarrier {
   async read<T>(operation: () => Promise<T>): Promise<T> {
     // Enter synchronously before the first await. A rotation begun immediately
     // afterwards waits for this read instead of changing device ciphertext under
-    // an active sync/preview reader. A read issued by an already-active guarded
-    // writer must not wait: the rotation is waiting for that writer, so waiting
-    // here would deadlock the pair.
-    while (this.rotating && !this.isInsideGuardedWrite()) await this.waitForRotation();
+    // an active sync/preview reader. External readers ALWAYS wait while a
+    // rotation is active/draining so they can never slip past `rotating`.
+    while (this.rotating) await this.waitForRotation();
+    this.activeReaders++;
+    try {
+      return await operation();
+    } finally {
+      this.activeReaders--;
+      this.operationFinished();
+    }
+  }
+
+  /**
+   * Internal reader invocation made by an already-active guarded writer via
+   * `this.<reader>()` (e.g. `deletePage -> this.getPage`). Must not wait on
+   * `this.rotating`, because the rotation is waiting for this active writer.
+   */
+  async readReentrant<T>(operation: () => Promise<T>): Promise<T> {
     this.activeReaders++;
     try {
       return await operation();
@@ -81,11 +85,9 @@ export class DeviceKeyWriteBarrier {
 
     await previous;
     this.activeWriters++;
-    this.guardedWriteDepth++;
     try {
       return await operation();
     } finally {
-      this.guardedWriteDepth--;
       this.activeWriters--;
       this.operationFinished();
       release?.();
@@ -120,15 +122,21 @@ export class DeviceKeyWriteBarrier {
 export function serializeDeviceKeyWrites<T extends object>(
   store: T,
   barrier: DeviceKeyWriteBarrier = new DeviceKeyWriteBarrier(),
+  withExternalWriteLock?: <R>(operation: () => Promise<R>) => Promise<R>,
 ): T {
   const mutable = store as Record<string, unknown>;
   const readerMethods = new Set([
     'listJournals',
     'getJournal',
+    'getJournalOverview',
+    'getJournalSyncSnapshot',
     'getPage',
     'getAttachment',
     'getAttachmentStorageSize',
     'forEachAttachmentChunk',
+    'forEachAttachmentDisplayChunk',
+    'hasExistingData',
+    'hasCompletedDeviceKeyRotation',
     // Read-only recovery scan: never queued behind the mutation tail, but a
     // device-key rotation still waits for it. The confirmed restore is a
     // mutation and intentionally stays on the serialized write path.
@@ -140,22 +148,47 @@ export function serializeDeviceKeyWrites<T extends object>(
     'listDrafts',
   ]);
   const rotationMethods = new Set(['reencryptAll', 'rotateDeviceKey']);
+  const originals = new Map<string, (...args: unknown[]) => Promise<unknown>>();
   for (const [name, original] of Object.entries(mutable)) {
+    if (typeof original === 'function') {
+      originals.set(name, original as (...args: unknown[]) => Promise<unknown>);
+    }
+  }
+
+  // Writer-scoped receiver: `this.<reader>()` called from inside a writer
+  // (e.g. `deletePage -> this.getPage`) routes through `readReentrant` so it
+  // never deadlocks with a waiting rotation, while external callers on `store`
+  // always wait on `this.rotating`.
+  const reentrantReceiver = new Proxy(store, {
+    get(target, prop, receiver) {
+      if (typeof prop === 'string' && readerMethods.has(prop)) {
+        const orig = originals.get(prop);
+        if (orig) {
+          return (...args: unknown[]) => barrier.readReentrant(() => orig.apply(target, args));
+        }
+      }
+      return Reflect.get(target, prop, receiver);
+    },
+  });
+
+  for (const [name, original] of originals.entries()) {
     if (rotationMethods.has(name)) continue;
-    if (typeof original !== 'function') continue;
-    const guard = readerMethods.has(name)
-      ? barrier.read.bind(barrier)
-      : barrier.write.bind(barrier);
-    mutable[name] = (...args: unknown[]) =>
-      guard(() => (original as (...inner: unknown[]) => Promise<unknown>).apply(store, args));
+    if (readerMethods.has(name)) {
+      mutable[name] = (...args: unknown[]) =>
+        barrier.read(() => original.apply(reentrantReceiver, args));
+    } else {
+      mutable[name] = (...args: unknown[]) =>
+        barrier.write(() => {
+          const run = () => original.apply(reentrantReceiver, args);
+          return withExternalWriteLock ? withExternalWriteLock(run) : run();
+        });
+    }
   }
   for (const name of rotationMethods) {
-    const rotate = mutable[name];
-    if (typeof rotate !== 'function') continue;
+    const rotate = originals.get(name);
+    if (!rotate) continue;
     mutable[name] = (...args: unknown[]) =>
-      barrier.rotate(() =>
-        (rotate as (...inner: unknown[]) => Promise<unknown>).apply(store, args),
-      );
+      barrier.rotate(() => rotate.apply(reentrantReceiver, args));
   }
   return store;
 }

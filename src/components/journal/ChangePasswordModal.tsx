@@ -70,7 +70,8 @@ export function ChangePasswordModal({
   const [busy, setBusy] = useState(false);
 
   const mismatch = newPassword !== '' && confirmPassword !== '' && newPassword !== confirmPassword;
-  const canSubmit = !busy && !mismatch && (!isSecure || currentPassword.length > 0);
+  const confirmationIncomplete = newPassword !== '' && confirmPassword !== newPassword;
+  const canSubmit = !busy && !confirmationIncomplete && (!isSecure || currentPassword.length > 0);
 
   const handleSubmit = () => {
     if (!canSubmit) return;
@@ -111,7 +112,15 @@ export function ChangePasswordModal({
       : null;
 
   return (
-    <Modal visible={visible} animationType="fade" transparent>
+    <Modal
+      visible={visible}
+      animationType="fade"
+      transparent
+      onRequestClose={() => {
+        // A running re-encryption cannot be abandoned midway.
+        if (!busy) handleCancel();
+      }}
+    >
       <View style={styles.overlay}>
         <View
           style={[
@@ -483,15 +492,6 @@ const styles = StyleSheet.create({
   error: {
     fontSize: 13,
     marginBottom: 8,
-  },
-  progressRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    marginBottom: 12,
-  },
-  progressText: {
-    fontSize: 13,
   },
   buttons: {
     flexDirection: 'row',

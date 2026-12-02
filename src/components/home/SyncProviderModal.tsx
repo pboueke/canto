@@ -4,6 +4,7 @@ import { useTheme } from '@/hooks/useTheme';
 import { useI18n } from '@/hooks/useI18n';
 import type { SyncProvider } from '@/lib/sync/types';
 import { webModalContent } from '@/styles/web';
+import { PrivacyShield } from '@/components/common/PrivacyShield';
 
 interface SyncProviderModalProps {
   visible: boolean;
@@ -64,6 +65,7 @@ export function SyncProviderModal({ visible, onClose, onSelect }: SyncProviderMo
           </Pressable>
         </View>
       </Pressable>
+      <PrivacyShield />
     </Modal>
   );
 }

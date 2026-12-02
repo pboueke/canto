@@ -160,6 +160,7 @@ describe('SyncEngine — provider-agnostic interface', () => {
         'journal-1',
         expect.any(String),
         expect.objectContaining({ title: 'Test Journal', encrypted: false }),
+        undefined,
       );
     });
 
@@ -170,7 +171,7 @@ describe('SyncEngine — provider-agnostic interface', () => {
       const engine = new SyncEngine(local, remote);
       await engine.sync('journal-1', SYNC_KEY);
 
-      expect(remote.downloadSyncIndex).toHaveBeenCalledWith('journal-1');
+      expect(remote.downloadSyncIndex).toHaveBeenCalledWith('journal-1', undefined);
     });
 
     it('uses one index publication session instead of re-reading for each page', async () => {
@@ -240,6 +241,7 @@ describe('SyncEngine — provider-agnostic interface', () => {
         'journal-1',
         '/local/path/img1.png',
         expect.any(String), // encrypted data (passthrough in mock)
+        undefined,
       );
     });
   });
@@ -257,6 +259,7 @@ describe('SyncEngine — provider-agnostic interface', () => {
       expect(remote.buildRemotePath).toHaveBeenCalledWith('journal-1', 'img1.png');
       expect(remote.downloadAttachment).toHaveBeenCalledWith(
         'mockprovider://journal-1/attachments/img1.png',
+        undefined,
       );
     });
   });
@@ -271,7 +274,12 @@ describe('SyncEngine — provider-agnostic interface', () => {
       const result = await engine.sync('journal-1', SYNC_KEY);
 
       expect(result.uploaded).toContain('p1');
-      expect(remote.uploadPage).toHaveBeenCalledWith('journal-1', 'p1', expect.any(String));
+      expect(remote.uploadPage).toHaveBeenCalledWith(
+        'journal-1',
+        'p1',
+        expect.any(String),
+        undefined,
+      );
     });
 
     it('downloads remote-only pages', async () => {
@@ -283,7 +291,8 @@ describe('SyncEngine — provider-agnostic interface', () => {
       const result = await engine.sync('journal-1', SYNC_KEY);
 
       expect(result.downloaded).toContain('p2');
-      expect(local.savePage).toHaveBeenCalledWith('journal-1', page, SYNC_KEY, true);
+      // A non-secure journal stays device-encrypted only (M11).
+      expect(local.savePage).toHaveBeenCalledWith('journal-1', page, undefined, true);
     });
 
     it('resolves conflicts with last-write-wins', async () => {
@@ -296,7 +305,12 @@ describe('SyncEngine — provider-agnostic interface', () => {
       const result = await engine.sync('journal-1', SYNC_KEY);
 
       expect(result.uploaded).toContain('p1');
-      expect(remote.uploadPage).toHaveBeenCalledWith('journal-1', 'p1', expect.any(String));
+      expect(remote.uploadPage).toHaveBeenCalledWith(
+        'journal-1',
+        'p1',
+        expect.any(String),
+        undefined,
+      );
     });
 
     it('propagates local deletion to remote', async () => {
@@ -309,7 +323,7 @@ describe('SyncEngine — provider-agnostic interface', () => {
       const result = await engine.sync('journal-1', SYNC_KEY);
 
       expect(result.deleted).toContain('p1');
-      expect(remote.deletePage).toHaveBeenCalledWith('journal-1', 'p1');
+      expect(remote.deletePage).toHaveBeenCalledWith('journal-1', 'p1', undefined);
     });
 
     it('propagates remote deletion to local', async () => {
@@ -322,7 +336,7 @@ describe('SyncEngine — provider-agnostic interface', () => {
       const result = await engine.sync('journal-1', SYNC_KEY);
 
       expect(result.deleted).toContain('p1');
-      expect(local.deletePage).toHaveBeenCalledWith('journal-1', 'p1', SYNC_KEY);
+      expect(local.deletePage).toHaveBeenCalledWith('journal-1', 'p1', undefined);
     });
   });
 });

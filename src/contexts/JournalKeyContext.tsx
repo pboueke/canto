@@ -1,12 +1,13 @@
 import { createContext, useContext, useCallback, useRef, useEffect } from 'react';
 import type { ReactNode } from 'react';
-import { AppState } from 'react-native';
-import { deriveKey, DEFAULT_KDF_ITERATIONS } from '@/lib/encryption/password';
+import { AppState, Platform } from 'react-native';
+import { deriveKey, journalKdfIterations } from '@/lib/encryption/password';
 import { base64ToUint8, releaseAndZeroAesKey } from '@/lib/encryption/utils';
 import {
   purgeAttachmentDisplayCache,
   purgeEncryptedAttachmentDisplayCache,
 } from '@/lib/attachment-display';
+import { clearSyncDebugTrace } from '@/lib/sync/debug-trace';
 import { getAutoLockTimeout } from '@/components/home/SecuritySettingsModal';
 
 /**
@@ -18,9 +19,11 @@ import { getAutoLockTimeout } from '@/components/home/SecuritySettingsModal';
 export interface OverlayState {
   covered: boolean;
   locked: boolean;
+  /** True while pre-lock draft flushes and key zeroing are still in flight. */
+  locking?: boolean;
 }
 
-const NO_OVERLAY: OverlayState = { covered: false, locked: false };
+const NO_OVERLAY: OverlayState = { covered: false, locked: false, locking: false };
 
 export interface KeyLease {
   journalId: string;
@@ -69,6 +72,17 @@ interface JournalKeyContextValue {
   markReadOnly(journalId: string): void;
   /** Notify mounted screens when this journal's key is revoked/locked. */
   onJournalLocked(journalId: string, callback: () => void): () => void;
+  /**
+   * Notify mounted screens when this journal receives a key (first unlock,
+   * late auto-derivation, or a password change starting a new key epoch).
+   */
+  onJournalKeyChanged(journalId: string, callback: () => void): () => void;
+  /** Subscribe to lock/revocation of any journal (e.g., to cancel active syncs). */
+  onAnyJournalLocked(callback: (journalId: string) => void): () => void;
+  /** Whether biometric verification succeeded for this journal in the current unlock session. */
+  isBiometricVerified(journalId: string): boolean;
+  /** Mark a journal as biometrically verified for the current unlock session. */
+  markBiometricVerified(journalId: string): void;
 }
 
 const JournalKeyContext = createContext<JournalKeyContextValue>({
@@ -88,6 +102,10 @@ const JournalKeyContext = createContext<JournalKeyContextValue>({
   isLeaseValid: () => false,
   markReadOnly: () => {},
   onJournalLocked: () => () => {},
+  onJournalKeyChanged: () => () => {},
+  onAnyJournalLocked: () => () => {},
+  isBiometricVerified: () => false,
+  markBiometricVerified: () => {},
 });
 
 /** Upper bound on pre-lock draft flushes; the lock always completes. */
@@ -106,8 +124,13 @@ export function JournalKeyProvider({ children }: { children: ReactNode }) {
   const overlayRef = useRef<OverlayState>(NO_OVERLAY);
   const privacyListenersRef = useRef(new Set<() => void>());
   const journalLockListenersRef = useRef(new Map<string, Set<() => void>>());
+  const journalKeyListenersRef = useRef(new Map<string, Set<() => void>>());
+  const anyJournalLockListenersRef = useRef(new Set<(journalId: string) => void>());
   const epochsRef = useRef(new Map<string, number>());
   const readOnlyRef = useRef(new Set<string>());
+  const biometricVerifiedRef = useRef(new Set<string>());
+  const lockInFlightRef = useRef<Promise<void> | null>(null);
+  const inactivityTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const bumpEpoch = useCallback((journalId: string): number => {
     // Any key change (new password, lock) ends a read-only grant.
@@ -118,28 +141,53 @@ export function JournalKeyProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const notifyJournalLocked = useCallback((journalId: string) => {
+    for (const listener of anyJournalLockListenersRef.current) {
+      listener(journalId);
+    }
     for (const listener of journalLockListenersRef.current.get(journalId) ?? []) {
       listener();
     }
   }, []);
 
+  const notifyJournalKeyChanged = useCallback((journalId: string) => {
+    for (const listener of journalKeyListenersRef.current.get(journalId) ?? []) {
+      listener();
+    }
+  }, []);
+
+  const scheduleInactivityCheckRef = useRef<() => void>(() => {});
+
   const deriveAndCache = useCallback(
     async (journalId: string, password: string, saltBase64: string, iterations?: number) => {
       const salt = base64ToUint8(saltBase64);
-      const key = await deriveKey(password, salt, iterations ?? DEFAULT_KDF_ITERATIONS);
+      const key = await deriveKey(password, salt, journalKdfIterations(iterations));
+      const prev = keysRef.current.get(journalId);
       bumpEpoch(journalId);
       keysRef.current.set(journalId, key);
+      if (prev && prev !== key) {
+        releaseAndZeroAesKey(prev);
+      }
+      lastActivityRef.current = Date.now();
+      scheduleInactivityCheckRef.current();
+      notifyJournalKeyChanged(journalId);
       return key;
     },
-    [bumpEpoch],
+    [bumpEpoch, notifyJournalKeyChanged],
   );
 
   const setKey = useCallback(
     (journalId: string, key: Uint8Array) => {
+      const prev = keysRef.current.get(journalId);
       bumpEpoch(journalId);
       keysRef.current.set(journalId, key);
+      if (prev && prev !== key) {
+        releaseAndZeroAesKey(prev);
+      }
+      lastActivityRef.current = Date.now();
+      scheduleInactivityCheckRef.current();
+      notifyJournalKeyChanged(journalId);
     },
-    [bumpEpoch],
+    [bumpEpoch, notifyJournalKeyChanged],
   );
 
   const getKey = useCallback((journalId: string) => {
@@ -148,6 +196,7 @@ export function JournalKeyProvider({ children }: { children: ReactNode }) {
 
   const clearKey = useCallback(
     (journalId: string) => {
+      biometricVerifiedRef.current.delete(journalId);
       const key = keysRef.current.get(journalId);
       if (key) {
         // Display cache entries may contain decrypted bytes for this key. Paths
@@ -158,12 +207,18 @@ export function JournalKeyProvider({ children }: { children: ReactNode }) {
         releaseAndZeroAesKey(key);
         keysRef.current.delete(journalId);
       }
+      if (keysRef.current.size === 0 && inactivityTimerRef.current) {
+        clearTimeout(inactivityTimerRef.current);
+        inactivityTimerRef.current = null;
+      }
     },
     [bumpEpoch, notifyJournalLocked],
   );
 
   const clearAll = useCallback(() => {
+    biometricVerifiedRef.current.clear();
     purgeAttachmentDisplayCache();
+    clearSyncDebugTrace();
     for (const journalId of keysRef.current.keys()) {
       bumpEpoch(journalId);
       notifyJournalLocked(journalId);
@@ -172,7 +227,19 @@ export function JournalKeyProvider({ children }: { children: ReactNode }) {
       releaseAndZeroAesKey(key);
     }
     keysRef.current.clear();
+    if (inactivityTimerRef.current) {
+      clearTimeout(inactivityTimerRef.current);
+      inactivityTimerRef.current = null;
+    }
   }, [bumpEpoch, notifyJournalLocked]);
+
+  const isBiometricVerified = useCallback((journalId: string): boolean => {
+    return biometricVerifiedRef.current.has(journalId);
+  }, []);
+
+  const markBiometricVerified = useCallback((journalId: string): void => {
+    biometricVerifiedRef.current.add(journalId);
+  }, []);
 
   const createLease = useCallback((journalId: string): KeyLease => {
     return { journalId, epoch: epochsRef.current.get(journalId) ?? 0 };
@@ -197,8 +264,26 @@ export function JournalKeyProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
+  const onJournalKeyChanged = useCallback((journalId: string, callback: () => void) => {
+    const listeners = journalKeyListenersRef.current.get(journalId) ?? new Set<() => void>();
+    listeners.add(callback);
+    journalKeyListenersRef.current.set(journalId, listeners);
+    return () => {
+      listeners.delete(callback);
+      if (listeners.size === 0) journalKeyListenersRef.current.delete(journalId);
+    };
+  }, []);
+
+  const onAnyJournalLocked = useCallback((callback: (journalId: string) => void) => {
+    anyJournalLockListenersRef.current.add(callback);
+    return () => {
+      anyJournalLockListenersRef.current.delete(callback);
+    };
+  }, []);
+
   const touchActivity = useCallback(() => {
     lastActivityRef.current = Date.now();
+    scheduleInactivityCheckRef.current();
   }, []);
 
   const onAutoLock = useCallback((callback: () => void) => {
@@ -217,7 +302,11 @@ export function JournalKeyProvider({ children }: { children: ReactNode }) {
 
   const updateOverlay = useCallback((patch: Partial<OverlayState>) => {
     const next = { ...overlayRef.current, ...patch };
-    if (next.covered === overlayRef.current.covered && next.locked === overlayRef.current.locked) {
+    if (
+      next.covered === overlayRef.current.covered &&
+      next.locked === overlayRef.current.locked &&
+      next.locking === overlayRef.current.locking
+    ) {
       return;
     }
     overlayRef.current = next;
@@ -231,7 +320,12 @@ export function JournalKeyProvider({ children }: { children: ReactNode }) {
 
   const isPrivacyCovered = useCallback(() => overlayRef.current.covered, []);
   const getOverlayState = useCallback(() => overlayRef.current, []);
-  const dismissLockScreen = useCallback(() => updateOverlay({ locked: false }), [updateOverlay]);
+  const dismissLockScreen = useCallback(() => {
+    // Never allow dismissing the lock screen while pre-lock draft flushes or
+    // key zeroing are still running.
+    if (overlayRef.current.locking) return;
+    updateOverlay({ locked: false });
+  }, [updateOverlay]);
 
   const subscribePrivacyCover = useCallback((listener: () => void) => {
     privacyListenersRef.current.add(listener);
@@ -241,35 +335,94 @@ export function JournalKeyProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const triggerAutoLock = useCallback(async () => {
-    // The opaque lock screen goes up first, synchronously, so no content is
-    // visible while drafts flush.
-    updateOverlay({ locked: true });
-    for (const listener of autoLockListenersRef.current) {
-      listener();
-    }
-    // Editors persist their unsaved draft, encrypted, while the key is still
-    // valid. A slow or failing flush never delays the lock past the bound.
-    const handlers = [...beforeLockHandlersRef.current];
-    if (handlers.length > 0) {
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      await Promise.race([
-        Promise.allSettled(handlers.map((handler) => handler())),
-        new Promise<void>((resolve) => {
-          timer = setTimeout(resolve, BEFORE_LOCK_TIMEOUT_MS);
-        }),
-      ]);
-      clearTimeout(timer);
-    }
-    clearAll();
+    if (lockInFlightRef.current) return lockInFlightRef.current;
+    const run = (async () => {
+      // The opaque lock screen goes up first, synchronously, and cannot be
+      // dismissed until draft flushes and key zeroing complete.
+      updateOverlay({ locked: true, locking: true });
+      try {
+        for (const listener of autoLockListenersRef.current) {
+          listener();
+        }
+        // Editors persist their unsaved draft, encrypted, while the key is still
+        // valid. A slow or failing flush never delays the lock past the bound.
+        const handlers = [...beforeLockHandlersRef.current];
+        if (handlers.length > 0) {
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          await Promise.race([
+            Promise.allSettled(handlers.map((handler) => handler())),
+            new Promise<void>((resolve) => {
+              timer = setTimeout(resolve, BEFORE_LOCK_TIMEOUT_MS);
+            }),
+          ]);
+          clearTimeout(timer);
+        }
+        clearAll();
+      } finally {
+        updateOverlay({ locking: false });
+      }
+    })();
+    // Clear the in-flight marker only after it has been set. With no pre-lock
+    // handlers the body above runs to completion synchronously, so clearing it
+    // inside `finally` happened before this assignment and left a settled
+    // promise behind that made every later lock a no-op.
+    lockInFlightRef.current = run;
+    const release = () => {
+      if (lockInFlightRef.current === run) lockInFlightRef.current = null;
+    };
+    run.then(release, release);
+    return run;
   }, [clearAll, updateOverlay]);
 
   // Keep clearAllRef in sync so effects use the latest triggerAutoLock without re-registering
   clearAllRef.current = triggerAutoLock;
 
+  // Schedule an exact foreground inactivity deadline timer whenever keys are cached
+  const scheduleInactivityCheck = useCallback(() => {
+    if (inactivityTimerRef.current) {
+      clearTimeout(inactivityTimerRef.current);
+      inactivityTimerRef.current = null;
+    }
+    if (keysRef.current.size === 0) return;
+    void Promise.resolve(getAutoLockTimeout())
+      .then((timeout) => {
+        if (typeof timeout !== 'number' || timeout <= 0 || keysRef.current.size === 0) return;
+        const remaining = Math.max(0, timeout - (Date.now() - lastActivityRef.current));
+        if (inactivityTimerRef.current) clearTimeout(inactivityTimerRef.current);
+        inactivityTimerRef.current = setTimeout(async () => {
+          inactivityTimerRef.current = null;
+          if (keysRef.current.size === 0) return;
+          const currentTimeout = await getAutoLockTimeout();
+          if (currentTimeout <= 0) return;
+          const idle = Date.now() - lastActivityRef.current;
+          if (idle >= currentTimeout) {
+            void clearAllRef.current();
+          } else {
+            scheduleInactivityCheckRef.current();
+          }
+        }, remaining);
+      })
+      .catch(() => undefined);
+  }, []);
+  scheduleInactivityCheckRef.current = scheduleInactivityCheck;
+
+  useEffect(() => {
+    return () => {
+      if (inactivityTimerRef.current) {
+        clearTimeout(inactivityTimerRef.current);
+        inactivityTimerRef.current = null;
+      }
+    };
+  }, []);
+
   // Auto-lock: check on app foreground resume
   useEffect(() => {
     const subscription = AppState.addEventListener('change', async (state) => {
       if (state === 'background' || state === 'inactive') {
+        if (inactivityTimerRef.current) {
+          clearTimeout(inactivityTimerRef.current);
+          inactivityTimerRef.current = null;
+        }
         // Cover journal content before the OS can snapshot the app switcher.
         coverGenerationRef.current++;
         setPrivacyCovered(true);
@@ -282,14 +435,18 @@ export function JournalKeyProvider({ children }: { children: ReactNode }) {
       } else if (state === 'active') {
         const generation = coverGenerationRef.current;
         if (backgroundedAtRef.current !== null) {
-          const elapsed = Date.now() - backgroundedAtRef.current;
+          const now = Date.now();
+          const backgroundElapsed = now - backgroundedAtRef.current;
+          const totalIdle = Math.max(backgroundElapsed, now - lastActivityRef.current);
           backgroundedAtRef.current = null;
           // Content stays covered until this decision is made, so a lock that
           // is due never reveals the page first.
           try {
             const timeout = await getAutoLockTimeout();
-            if (timeout > 0 && elapsed >= timeout && keysRef.current.size > 0) {
+            if (timeout > 0 && totalIdle >= timeout && keysRef.current.size > 0) {
               await clearAllRef.current();
+            } else {
+              scheduleInactivityCheckRef.current();
             }
           } finally {
             if (generation === coverGenerationRef.current) setPrivacyCovered(false);
@@ -299,20 +456,56 @@ export function JournalKeyProvider({ children }: { children: ReactNode }) {
         }
       }
     });
-    return () => subscription.remove();
+    return () => subscription?.remove();
   }, [setPrivacyCovered]);
 
-  // Auto-lock: periodic inactivity check while foregrounded
+  // Web activity tracking (keyboard, pointer, wheel) and desktop window blur cover
   useEffect(() => {
-    const interval = setInterval(async () => {
+    if (Platform?.OS !== 'web' || typeof window === 'undefined') return;
+    const onActivity = () => {
+      lastActivityRef.current = Date.now();
+      scheduleInactivityCheckRef.current();
+    };
+    const onBlur = () => {
       if (keysRef.current.size === 0) return;
-      const timeout = await getAutoLockTimeout();
-      if (timeout > 0 && Date.now() - lastActivityRef.current >= timeout) {
-        void clearAllRef.current();
+      coverGenerationRef.current++;
+      setPrivacyCovered(true);
+      purgeEncryptedAttachmentDisplayCache();
+      backgroundedAtRef.current ??= Date.now();
+    };
+    const onFocus = async () => {
+      const generation = coverGenerationRef.current;
+      if (backgroundedAtRef.current !== null) {
+        const now = Date.now();
+        const totalIdle = Math.max(now - backgroundedAtRef.current, now - lastActivityRef.current);
+        backgroundedAtRef.current = null;
+        try {
+          const timeout = await getAutoLockTimeout();
+          if (timeout > 0 && totalIdle >= timeout && keysRef.current.size > 0) {
+            await clearAllRef.current();
+          } else {
+            scheduleInactivityCheckRef.current();
+          }
+        } finally {
+          if (generation === coverGenerationRef.current) setPrivacyCovered(false);
+        }
+      } else {
+        setPrivacyCovered(false);
       }
-    }, 30_000);
-    return () => clearInterval(interval);
-  }, []);
+    };
+    window.addEventListener('keydown', onActivity);
+    window.addEventListener('pointerdown', onActivity);
+    window.addEventListener('wheel', onActivity, { passive: true });
+    window.addEventListener('blur', onBlur);
+    window.addEventListener('focus', onFocus);
+    return () => {
+      window.removeEventListener('keydown', onActivity);
+      window.removeEventListener('pointerdown', onActivity);
+      window.removeEventListener('wheel', onActivity);
+      window.removeEventListener('blur', onBlur);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [setPrivacyCovered]);
 
   return (
     <JournalKeyContext.Provider
@@ -333,6 +526,10 @@ export function JournalKeyProvider({ children }: { children: ReactNode }) {
         isLeaseValid,
         markReadOnly,
         onJournalLocked,
+        onJournalKeyChanged,
+        onAnyJournalLocked,
+        isBiometricVerified,
+        markBiometricVerified,
       }}
     >
       {children}

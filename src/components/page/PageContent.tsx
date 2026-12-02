@@ -1,8 +1,23 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Platform, StyleSheet, TextInput, View } from 'react-native';
+import { Linking, Platform, StyleSheet, TextInput, View } from 'react-native';
 import Markdown from 'react-native-markdown-display';
 import { useTheme } from '@/hooks/useTheme';
 import { useI18n } from '@/hooks/useI18n';
+
+const ALLOWED_MARKDOWN_PROTOCOLS = new Set(['https:', 'http:', 'mailto:']);
+
+/**
+ * Only permit safe external navigation schemes from rendered Markdown links.
+ * Blocks `javascript:`, `data:`, `tel:`, `intent:`, `canto://`, etc.
+ */
+export function isAllowedMarkdownUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url.trim());
+    return ALLOWED_MARKDOWN_PROTOCOLS.has(parsed.protocol.toLowerCase());
+  } catch {
+    return false;
+  }
+}
 
 interface PageContentProps {
   content: string;
@@ -203,7 +218,16 @@ export function PageContent({ content, isEditing, onChangeText }: PageContentPro
         />
       ) : (
         <View testID="page-content-viewer" style={{ minHeight: minViewerHeight }}>
-          <Markdown style={markdownStyles}>{content || ' '}</Markdown>
+          <Markdown
+            style={markdownStyles}
+            onLinkPress={(url: string) => {
+              if (!isAllowedMarkdownUrl(url)) return false;
+              void Linking.openURL(url).catch(() => undefined);
+              return false;
+            }}
+          >
+            {content || ' '}
+          </Markdown>
         </View>
       )}
     </View>

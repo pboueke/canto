@@ -1,15 +1,4 @@
-import { aesGcmDecrypt } from '@/lib/encryption/utils';
-
-/**
- * Canto 0.20.0 and earlier could persist a page, catalog, or metadata password
- * layer under an auto-locked key buffer that had already been zeroed in place.
- * The data is intact; it is simply wrapped with 32 zero bytes. This key is
- * only ever used to *read* such records during explicit recovery — every write
- * path still rejects an all-zero key (see assertUsableDerivedKey).
- *
- * One shared instance keeps the imported AES key cache bounded.
- */
-const LEGACY_ZERO_KEY = new Uint8Array(32);
+import { aesGcmDecrypt, aesGcmDecryptLegacyZeroKey } from '@/lib/encryption/utils';
 
 /** Which password layer protects one record, after device decryption succeeded. */
 export type PasswordLayer =
@@ -59,14 +48,18 @@ export async function classifyPasswordLayer(
     if (value !== null) return { layer: 'real', value };
   }
   if (isJson(deviceDecrypted)) return { layer: 'device-only', value: deviceDecrypted };
-  const legacy = await tryDecrypt(deviceDecrypted, LEGACY_ZERO_KEY);
+  const legacy = await decryptLegacyZeroKey(deviceDecrypted);
   if (legacy !== null) return { layer: 'legacy-zero', value: legacy };
   return { layer: 'undecryptable' };
 }
 
 /** Decrypt a legacy attachment frame or payload wrapped with the zero key. */
 export async function decryptLegacyZeroKey(ciphertext: string): Promise<string | null> {
-  return tryDecrypt(ciphertext, LEGACY_ZERO_KEY);
+  try {
+    return await aesGcmDecryptLegacyZeroKey(ciphertext);
+  } catch {
+    return null;
+  }
 }
 
 export function isZeroKey(key: Uint8Array): boolean {

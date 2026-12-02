@@ -2,9 +2,9 @@ jest.mock('expo-asset', () => ({
   Asset: { loadAsync: jest.fn() },
 }));
 
-jest.mock('expo-file-system/next', () => ({
+jest.mock('expo-file-system', () => ({
   File: jest.fn().mockImplementation((uri: string) => ({
-    text: () => `# Changelog\n\n## v1.0.0\n\nContent from file at ${uri}`,
+    text: jest.fn(async () => `# Changelog\n\n## v1.0.0\n\nContent from file at ${uri}`),
   })),
 }));
 
@@ -18,7 +18,7 @@ describe('loadChangelog', () => {
     jest.resetModules();
   });
 
-  it('loads changelog via expo-asset and expo-file-system/next', async () => {
+  it('loads changelog via expo-asset and expo-file-system', async () => {
     (Asset.loadAsync as jest.Mock).mockResolvedValue([{ localUri: '/path/to/CHANGELOG.md' }]);
 
     const text = await loadChangelog();
@@ -37,19 +37,6 @@ describe('loadChangelog', () => {
   });
 
   it('throws when asset has no localUri', async () => {
-    // Need a fresh module to clear the cache
-    jest.isolateModules(() => {
-      jest.mock('expo-asset', () => ({
-        Asset: {
-          loadAsync: jest.fn().mockResolvedValue([{ localUri: null }]),
-        },
-      }));
-      jest.mock('expo-file-system/next', () => ({
-        File: jest.fn(),
-      }));
-      jest.mock('../../../CHANGELOG.md', () => 'mock-changelog-module', { virtual: true });
-    });
-
     // Re-import with isolated module to clear cache
     jest.resetModules();
     jest.mock('expo-asset', () => ({
@@ -57,7 +44,7 @@ describe('loadChangelog', () => {
         loadAsync: jest.fn().mockResolvedValue([{ localUri: null }]),
       },
     }));
-    jest.mock('expo-file-system/next', () => ({
+    jest.mock('expo-file-system', () => ({
       File: jest.fn(),
     }));
     jest.mock('../../../CHANGELOG.md', () => 'mock-changelog-module', { virtual: true });

@@ -14,6 +14,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ThemeContext, useTheme } from '@/hooks/useTheme';
 import { useI18n } from '@/hooks/useI18n';
 import { useJournalOverview } from '@/hooks/useStorage';
+import { useBiometricGate } from '@/hooks/useBiometricGate';
 import { useJournalKeys } from '@/contexts/JournalKeyContext';
 import { useCalendarScroll } from '@/contexts/CalendarScrollContext';
 import { CalendarHeader } from '@/components/journal/CalendarHeader';
@@ -30,19 +31,28 @@ export default function JournalCalendarScreen() {
   const { theme: globalTheme, setThemeName } = useTheme();
   const { t } = useI18n();
   const { fontFamily, fontSize } = useFontPrefs();
-  const { getKey, onJournalLocked } = useJournalKeys();
+  const { getKey, onAutoLock, onJournalLocked } = useJournalKeys();
   const insets = useSafeAreaInsets();
   const { getScrollAnchor, setScrollAnchor } = useCalendarScroll();
 
   const derivedKey = id ? getKey(id) : null;
   const { overview, loading } = useJournalOverview(id, derivedKey);
   const journal = overview?.metadata ?? null;
+  const { biometricPending } = useBiometricGate({
+    journalId: id,
+    biometric: journal?.biometric,
+    secure: journal?.secure,
+  });
   const [revoked, setRevoked] = useState(false);
 
   useEffect(() => {
     if (!id) return;
     return onJournalLocked(id, () => setRevoked(true));
   }, [id, onJournalLocked]);
+
+  // An auto-lock hides decrypted content immediately, before keys are zeroed.
+  const [locking, setLocking] = useState(false);
+  useEffect(() => onAutoLock(() => setLocking(true)), [onAutoLock]);
 
   const overrideName = journal?.settings.themeOverride as ThemeName | undefined;
   const overrideRawTheme = overrideName && overrideName in themes ? themes[overrideName] : null;
@@ -64,6 +74,22 @@ export default function JournalCalendarScreen() {
   const scrollOffsetRef = useRef(0);
   const monthLayoutsRef = useRef(new Map<string, number>());
   const journalIdRef = useRef(id);
+  // Deferred scroll corrections must not run against an unmounted list.
+  const timersRef = useRef(new Set<ReturnType<typeof setTimeout>>());
+  const later = useCallback((fn: () => void) => {
+    const timer = setTimeout(() => {
+      timersRef.current.delete(timer);
+      fn();
+    }, 0);
+    timersRef.current.add(timer);
+  }, []);
+  useEffect(() => {
+    const timers = timersRef.current;
+    return () => {
+      for (const timer of timers) clearTimeout(timer);
+      timers.clear();
+    };
+  }, []);
   journalIdRef.current = id;
 
   useEffect(() => {
@@ -78,17 +104,17 @@ export default function JournalCalendarScreen() {
         if (anchor?.relativeOffset) {
           // scrollToIndex establishes a stable month-relative baseline even if
           // earlier month cards changed height since the previous visit.
-          setTimeout(() => {
+          later(() => {
             scrollRef.current?.scrollToOffset({
               offset: Math.max(0, scrollOffsetRef.current + anchor.relativeOffset),
               animated: false,
             });
-          }, 0);
+          });
         }
       }
       scrolledToInitialRef.current = true;
     }
-  }, [loading, journal, id, getScrollAnchor, months]);
+  }, [loading, journal, id, getScrollAnchor, months, later]);
 
   useEffect(() => {
     if (!loading && !journal && !revoked) {
@@ -116,7 +142,7 @@ export default function JournalCalendarScreen() {
 
   const onPressAnniversary = useCallback(() => {
     if (!id) return;
-    router.dismissAll();
+    if (router.canDismiss()) router.dismissAll();
     router.push(`/journal/${id}?anniversary=1`);
   }, [id]);
 
@@ -124,7 +150,7 @@ export default function JournalCalendarScreen() {
     ({ year, month }: { year: number; month: number }) => {
       if (!id) return;
       const { start, end } = monthRange(year, month);
-      router.dismissAll();
+      if (router.canDismiss()) router.dismissAll();
       router.push(`/journal/${id}?dateStart=${start}&dateEnd=${end}`);
     },
     [id],
@@ -135,7 +161,7 @@ export default function JournalCalendarScreen() {
     [theme, setThemeName, isDark],
   );
 
-  if (revoked) {
+  if (locking || revoked || biometricPending) {
     return (
       <ThemeContext.Provider value={themeContextValue}>
         <LockedPlaceholder />
@@ -197,9 +223,9 @@ export default function JournalCalendarScreen() {
             onScroll={onScroll}
             scrollEventThrottle={16}
             onScrollToIndexFailed={({ index }) => {
-              setTimeout(() => {
+              later(() => {
                 scrollRef.current?.scrollToIndex({ index, animated: false, viewPosition: 0 });
-              }, 0);
+              });
             }}
             contentContainerStyle={styles.scrollContent}
             ListHeaderComponent={

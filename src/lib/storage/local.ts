@@ -1,8 +1,13 @@
 import { Paths, File, Directory } from 'expo-file-system';
-import { validatePage } from 'canto-data';
 import type { Journal, JournalContent, Page, Attachment } from 'canto-data';
 import type { EncryptionService } from '@/lib/encryption';
-import { aesGcmEncrypt, aesGcmDecrypt, generateUUID, uint8ToBase64 } from '@/lib/encryption/utils';
+import {
+  aesGcmEncrypt,
+  aesGcmDecrypt,
+  generateUUID,
+  releaseAndZeroAesKey,
+  uint8ToBase64,
+} from '@/lib/encryption/utils';
 import { safeJsonParse } from '@/lib/utils/json';
 import {
   catalogToOverview,
@@ -21,7 +26,18 @@ import type {
   ReencryptionResult,
 } from './types';
 import { DeviceKeyWriteBarrier, serializeDeviceKeyWrites } from './write-barrier';
-import { isSafeRecordId, safeRecordId } from './record-id';
+import {
+  assertCompletePageScan,
+  decryptAttachmentFrame,
+  hashCode,
+  opaqueRecordId,
+  parseJournalImportMarker,
+  parseValidPage,
+  type JournalImportMarker,
+  type PageRecordScan,
+} from './shared';
+import { isSafeRecordId, safeFileExtension, safeRecordId } from './record-id';
+import { scavengeBackupCacheFiles } from '@/lib/backup/export';
 import { recordStorageIo } from './io-counters';
 import {
   assertUsableDerivedKey,
@@ -130,37 +146,27 @@ function getImportsDir(): Directory {
 }
 
 function getImportMarker(id: string): File {
-  return new File(getImportsDir(), id);
-}
-
-function hashCode(str: string): number {
-  let hash = 0;
-  for (let i = 0; i < str.length; i++) {
-    const char = str.charCodeAt(i);
-    hash = (hash << 5) - hash + char;
-    hash |= 0;
-  }
-  return Math.abs(hash);
+  return new File(getImportsDir(), safeRecordId(id));
 }
 
 function getAttachmentFile(journalId: string, pageId: string, attachment: Attachment): File {
   const typePrefix = attachment.type === 'image' ? 'img' : 'fl';
   const encPrefix = attachment.encrypted ? 'e' : '';
-  const ext = attachment.name.split('.').pop() ?? 'bin';
+  const ext = safeFileExtension(attachment.name);
   const hash = hashCode(attachment.name);
   return new File(
     getAttachmentsDir(journalId),
-    `${encPrefix}${typePrefix}-${pageId}-${hash}.${ext}`,
+    `${encPrefix}${typePrefix}-${safeRecordId(pageId)}-${hash}.${ext}`,
   );
 }
 
 function getChunkRoot(journalId: string, pageId: string, attachment: Attachment): Directory {
   // New descriptors receive an immutable generation, so writes are copy-on-
   // write and the old root remains readable until the updated page is saved.
-  const generation = attachment.content?.generation ?? 'legacy';
+  const generation = safeRecordId(attachment.content?.generation ?? 'legacy');
   return new Directory(
     getAttachmentsDir(journalId),
-    `chunk-v1-${pageId}-${attachment.id}-${generation}`,
+    `chunk-v1-${safeRecordId(pageId)}-${safeRecordId(attachment.id)}-${generation}`,
   );
 }
 
@@ -191,6 +197,35 @@ function listFilesRecursively(dir: Directory): File[] {
 function childPrefix(dir: Directory | string): string {
   const uri = typeof dir === 'string' ? dir : dir.uri;
   return uri.endsWith('/') ? uri : `${uri}/`;
+}
+
+/**
+ * Enforce that any attachment read/delete/stream target strictly resides inside
+ * `canto/<journalId>/attachments/<entry>` with no traversal segments.
+ */
+function isAttachmentPathInBounds(path: string, journalId?: string): boolean {
+  if (!path || path.includes('\0')) return false;
+  const normalized = path.replace(/\\/g, '/');
+  if (normalized.split('/').includes('..')) return false;
+  if (journalId !== undefined) {
+    const prefix = childPrefix(getAttachmentsDir(journalId));
+    return normalized.startsWith(prefix) && normalized.length > prefix.length;
+  }
+  const basePrefix = childPrefix(getBaseDir());
+  if (!normalized.startsWith(basePrefix)) return false;
+  const relative = normalized.slice(basePrefix.length);
+  const slashIdx = relative.indexOf('/');
+  if (slashIdx <= 0) return false;
+  const candidateJournalId = relative.slice(0, slashIdx);
+  if (!isSafeRecordId(candidateJournalId)) return false;
+  const afterJournal = relative.slice(slashIdx + 1);
+  return afterJournal.startsWith('attachments/') && afterJournal.length > 'attachments/'.length;
+}
+
+function assertAttachmentPathInBounds(path: string, journalId?: string): void {
+  if (!isAttachmentPathInBounds(path, journalId)) {
+    throw new Error('Invalid attachment path: outside journal attachments directory');
+  }
 }
 
 function ensureDir(dir: Directory): void {
@@ -246,11 +281,6 @@ async function readEncryptedDetailed(
   }
 }
 
-/** Stable opaque label for one storage record, safe for production logs. */
-function opaqueRecordId(path: string): string {
-  return `record:${hashCode(path).toString(16)}`;
-}
-
 /**
  * Durable journal evidence below the root, excluding the index itself, the
  * keyless markers, and (optionally) the journal directories being recovered
@@ -294,56 +324,8 @@ async function readEncrypted(
   return read.status === 'value' ? read.value : null;
 }
 
-/**
- * Older journals can retain an encrypted attachment flag after their password
- * layer was removed. Chunk manifests preserve that flag, so treat a failed
- * password decrypt as device-only data and let frame validation decide whether
- * the chunk is otherwise valid.
- */
-async function decryptAttachmentFrame(
-  frame: string,
-  encrypted: boolean,
-  derivedKey?: Uint8Array,
-): Promise<string> {
-  if (!encrypted || !derivedKey) return frame;
-  try {
-    return await aesGcmDecrypt(frame, derivedKey);
-  } catch {
-    return frame;
-  }
-}
-
 interface JournalIndex {
   journals: Journal[];
-}
-
-type JournalImportPhase = 'prepared' | 'writing' | 'publishing' | 'committed';
-interface JournalImportMarker {
-  version: 1 | 2;
-  journalId: string;
-  phase: JournalImportPhase;
-  expectedPageCount?: number;
-}
-
-function parseJournalImportMarker(value: string, id: string): JournalImportMarker | null {
-  try {
-    const marker = JSON.parse(value) as Partial<JournalImportMarker>;
-    if (
-      (marker.version === 1 || marker.version === 2) &&
-      marker.journalId === id &&
-      (marker.phase === 'prepared' ||
-        marker.phase === 'writing' ||
-        marker.phase === 'publishing' ||
-        marker.phase === 'committed') &&
-      (marker.expectedPageCount === undefined ||
-        (Number.isSafeInteger(marker.expectedPageCount) && marker.expectedPageCount >= 0))
-    ) {
-      return marker as JournalImportMarker;
-    }
-  } catch {
-    // Unknown/corrupt markers are never publication authority.
-  }
-  return null;
 }
 
 /** Move source to target, deleting target first if it exists (Android rejects move to existing). */
@@ -361,7 +343,18 @@ function recoverTmpFiles(dir: Directory): void {
     if (entry instanceof File && entry.name.endsWith('.tmp')) {
       const finalName = entry.name.slice(0, -4);
       const finalFile = new File(dir, finalName);
-      moveFile(entry, finalFile);
+      // Never overwrite an intact committed file with a potentially truncated
+      // .tmp file left by a crash mid-write; promote .tmp only when finalFile
+      // is absent or empty.
+      if (finalFile.exists && finalFile.size > 0) {
+        try {
+          entry.delete();
+        } catch {
+          // Best-effort cleanup of stray .tmp file.
+        }
+      } else {
+        moveFile(entry, finalFile);
+      }
     }
   }
 }
@@ -448,7 +441,7 @@ async function applyStorageTransaction(transaction: StorageTransaction): Promise
  * through deleting staged files must leave no marker that would make startup
  * replay an incomplete staging copy (and fail on every launch).
  */
-function retireTransaction(dir: Directory): void {
+function retireTransaction(dir: Directory, onSeal?: () => void): void {
   // The data is already applied. A cleanup failure must not surface as a
   // failed save (the caller would tell the user nothing changed); a leftover
   // directory is retried at startup.
@@ -460,7 +453,9 @@ function retireTransaction(dir: Directory): void {
     try {
       marker.write(JSON.stringify({ phase: 'retired', files: [] }));
     } catch {
-      // Both failed: nothing more can be done in this process.
+      // Both marker delete and retired rewrite failed: startup will replay
+      // this committing marker over any later writes, so seal the barrier now.
+      onSeal?.();
     }
     console.warn('[Canto] Storage transaction cleanup deferred:', error);
   }
@@ -471,11 +466,14 @@ function retireTransaction(dir: Directory): void {
   }
 }
 
-async function recoverTransactions(): Promise<void> {
+async function recoverTransactions(onSeal?: () => void): Promise<void> {
   const root = getTransactionsDir();
   if (!root.exists) return;
-  for (const entry of root.list()) {
-    if (!(entry instanceof Directory)) continue;
+  const entries = root
+    .list()
+    .filter((entry): entry is Directory => entry instanceof Directory)
+    .sort((a, b) => (a.name ?? a.uri).localeCompare(b.name ?? b.uri));
+  for (const entry of entries) {
     const transaction = await readTransactionMarker(entry);
     if (transaction?.phase === 'committing') {
       await applyStorageTransaction(transaction);
@@ -489,51 +487,11 @@ async function recoverTransactions(): Promise<void> {
         if (directory.exists) directory.delete();
       }
     }
-    retireTransaction(entry);
+    retireTransaction(entry, onSeal);
   }
 }
 
 /** Every discovered raw page record, classified by how it could be read. */
-interface PageRecordScan {
-  /** Readable with the supplied key (or device-only data). */
-  pages: Page[];
-  /** Readable only with the legacy zero key. */
-  legacyPages: Page[];
-  /** Opaque ids of the legacy records, for diagnostics. */
-  legacyRecords: string[];
-  /** Opaque ids of records that cannot be trusted at all. */
-  unusable: string[];
-}
-
-function parseValidPage(value: string, recordId: string): Page | undefined {
-  try {
-    return validatePage(safeJsonParse<unknown>(value, `page:${recordId}`));
-  } catch {
-    return undefined;
-  }
-}
-
-/** Publication requires every record; legacy records need explicit recovery first. */
-function assertCompletePageScan(
-  journalId: string,
-  scan: PageRecordScan,
-  errorCode: IntegrityCode,
-): void {
-  if (scan.unusable.length > 0) {
-    throw new StorageIntegrityError(
-      errorCode,
-      `Cannot trust local records: ${scan.unusable.length} page(s) could not be read safely.`,
-      { journalId, details: scan.unusable },
-    );
-  }
-  if (scan.legacyPages.length > 0) {
-    throw new StorageIntegrityError(
-      'LEGACY_ZERO_KEY',
-      `${scan.legacyPages.length} page(s) were saved under an auto-locked key and need recovery.`,
-      { journalId, details: scan.legacyRecords },
-    );
-  }
-}
 
 interface TransactionBuilder {
   transactionDir: Directory;
@@ -941,7 +899,7 @@ export function createLocalStore(encryption: EncryptionService): LocalStore {
           transaction.phase = 'committing';
           writeTransactionMarker(transactionDir, transaction);
           await applyStorageTransaction(transaction);
-          retireTransaction(transactionDir);
+          retireTransaction(transactionDir, () => barrier.seal());
         } catch (error) {
           if (transaction.phase === 'prepared' && transactionDir.exists) transactionDir.delete();
           throw error;
@@ -996,7 +954,7 @@ export function createLocalStore(encryption: EncryptionService): LocalStore {
       transaction.phase = 'committing';
       writeTransactionMarker(transactionDir, transaction);
       await applyStorageTransaction(transaction);
-      retireTransaction(transactionDir);
+      retireTransaction(transactionDir, () => barrier.seal());
     } catch (error) {
       if (transaction.phase === 'prepared' && transactionDir.exists) transactionDir.delete();
       throw error;
@@ -1053,7 +1011,7 @@ export function createLocalStore(encryption: EncryptionService): LocalStore {
       transaction.phase = 'committing';
       writeTransactionMarker(transactionDir, transaction);
       await applyStorageTransaction(transaction);
-      retireTransaction(transactionDir);
+      retireTransaction(transactionDir, () => barrier.seal());
     } catch (error) {
       if (transaction.phase === 'prepared' && transactionDir.exists) transactionDir.delete();
       throw error;
@@ -1110,7 +1068,7 @@ export function createLocalStore(encryption: EncryptionService): LocalStore {
       transaction.phase = 'committing';
       writeTransactionMarker(transactionDir, transaction);
       await applyStorageTransaction(transaction);
-      retireTransaction(transactionDir);
+      retireTransaction(transactionDir, () => barrier.seal());
     } catch (error) {
       if (transaction.phase === 'prepared' && transactionDir.exists) transactionDir.delete();
       throw error;
@@ -1388,7 +1346,7 @@ export function createLocalStore(encryption: EncryptionService): LocalStore {
 
       async cleanup() {
         const { transactionDir } = builder!;
-        retireTransaction(transactionDir);
+        retireTransaction(transactionDir, () => barrier.seal());
       },
 
       async clearCompletionMarker() {
@@ -1405,9 +1363,10 @@ export function createLocalStore(encryption: EncryptionService): LocalStore {
   const store: LocalStore = {
     async initialize(): Promise<void> {
       ensureDir(getBaseDir());
+      scavengeBackupCacheFiles();
       // Transactions have an explicit commit point; replay only committed
       // staging before exposing pages to callers.
-      await recoverTransactions();
+      await recoverTransactions(() => barrier.seal());
       await recoverIncompleteJournalImports();
       // Crash recovery: complete any interrupted single-file write
       if (getBaseDir().exists) {
@@ -1593,7 +1552,9 @@ export function createLocalStore(encryption: EncryptionService): LocalStore {
       // An empty directory is visible on a real filesystem. Check the index
       // before creating one, or a first journal looks like orphan durable data.
       const index = await readIndex();
-      ensureDir(getJournalDir(journal.id));
+      const journalDir = getJournalDir(journal.id);
+      const journalDirExisted = journalDir.exists;
+      ensureDir(journalDir);
       ensureDir(getPagesDir(journal.id));
       ensureDir(getAttachmentsDir(journal.id));
 
@@ -1609,7 +1570,20 @@ export function createLocalStore(encryption: EncryptionService): LocalStore {
       }
       // A full journal import must not become visible through journals.json
       // until its metadata, every page, and rebuildable catalog are durable.
-      await commitJournalAndIndex(journal, journalMetadata, index, derivedKey);
+      try {
+        await commitJournalAndIndex(journal, journalMetadata, index, derivedKey);
+      } catch (err) {
+        // Roll back a freshly created orphan journal directory if committing
+        // fails and no import marker owns the directory.
+        if (!journalDirExisted && !getImportMarker(journal.id).exists && journalDir.exists) {
+          try {
+            journalDir.delete();
+          } catch {
+            // Best-effort orphan directory cleanup.
+          }
+        }
+        throw err;
+      }
     },
 
     async saveJournalMetadata(metadata, derivedKey): Promise<void> {
@@ -1781,30 +1755,29 @@ export function createLocalStore(encryption: EncryptionService): LocalStore {
       // deletion made on another device), and that must never destroy unsaved
       // local typing. The editor discards the draft on a user delete.
 
-      // Clean up attachment files (non-blocking)
+      // Clean up attachment files inside the write barrier so a subsequent
+      // device-key rotation cannot race detached deletions.
       const attachments = [...(page.images ?? []), ...(page.files ?? [])];
       if (attachments.length > 0) {
-        Promise.resolve()
-          .then(async () => {
-            for (const att of attachments) {
-              if (att.path) {
-                try {
-                  if (att.content?.format === 'canto-chunked-v1') {
-                    const root = new Directory(att.path);
-                    if (root.exists) root.delete();
-                  } else {
-                    const file = new File(att.path);
-                    if (file.exists) file.delete();
-                  }
-                } catch {
-                  // Best-effort cleanup
+        try {
+          for (const att of attachments) {
+            if (att.path && isAttachmentPathInBounds(att.path, journalId)) {
+              try {
+                if (att.content?.format === 'canto-chunked-v1') {
+                  const root = new Directory(att.path);
+                  if (root.exists) root.delete();
+                } else {
+                  const file = new File(att.path);
+                  if (file.exists) file.delete();
                 }
+              } catch {
+                // Best-effort per-attachment cleanup
               }
             }
-          })
-          .catch((err) => {
-            console.warn(`[Canto] Failed to clean up attachments for page ${pageId}:`, err);
-          });
+          }
+        } catch (err) {
+          console.warn(`[Canto] Failed to clean up attachments for page ${pageId}:`, err);
+        }
       }
     },
 
@@ -1817,22 +1790,91 @@ export function createLocalStore(encryption: EncryptionService): LocalStore {
     ): Promise<string> {
       // Encrypted attachments must never be downgraded to device-only storage
       // when the password key is unavailable; require it and encrypt
-      // unconditionally.
-      const passwordKey = attachment.encrypted ? requireUsableDerivedKey(derivedKey) : undefined;
-      ensureDir(getAttachmentsDir(journalId));
-      if (attachment.content?.format === 'canto-chunked-v1') {
+      // unconditionally. Clone into a private buffer so concurrent auto-lock
+      // zeroing cannot turn an in-flight write into zero-key ciphertext.
+      const passwordKey = attachment.encrypted
+        ? new Uint8Array(requireUsableDerivedKey(derivedKey))
+        : undefined;
+      try {
+        ensureDir(getAttachmentsDir(journalId));
+        if (attachment.content?.format === 'canto-chunked-v1') {
+          const root = getChunkRoot(journalId, pageId, attachment);
+          if (root.exists) {
+            throw new Error(`Attachment generation already exists: ${attachment.name}`);
+          }
+          root.create({ intermediates: true });
+          try {
+            for (const [index, chunk] of splitBase64Chunks(data, attachment.content).entries()) {
+              const frame = encodeChunkFrame(journalId, pageId, attachment, index, chunk);
+              const inner = passwordKey ? await aesGcmEncrypt(frame, passwordKey) : frame;
+              const file = getChunkFile(root, index);
+              file.create({ intermediates: true });
+              file.write(await encryption.encrypt(inner));
+            }
+            const manifest = getChunkManifest(root);
+            manifest.create({ intermediates: true });
+            manifest.write(
+              await encryption.encrypt(JSON.stringify({ journalId, pageId, attachment })),
+            );
+            return root.uri;
+          } catch (error) {
+            if (root.exists) root.delete();
+            throw error;
+          }
+        }
+        const file = getAttachmentFile(journalId, pageId, attachment);
+        const toDeviceEncrypt = passwordKey ? await aesGcmEncrypt(data, passwordKey) : data;
+        const ciphertext = await encryption.encrypt(toDeviceEncrypt);
+        if (!file.exists) file.create({ intermediates: true });
+        file.write(ciphertext);
+        return file.uri;
+      } finally {
+        if (passwordKey) releaseAndZeroAesKey(passwordKey);
+      }
+    },
+
+    async saveAttachmentStream(journalId, pageId, attachment, chunks, derivedKey): Promise<string> {
+      const passwordKey = attachment.encrypted
+        ? new Uint8Array(requireUsableDerivedKey(derivedKey))
+        : undefined;
+      try {
+        if (attachment.content?.format !== 'canto-chunked-v1') {
+          throw new Error(`Chunked content descriptor required for attachment: ${attachment.name}`);
+        }
         const root = getChunkRoot(journalId, pageId, attachment);
         if (root.exists) {
           throw new Error(`Attachment generation already exists: ${attachment.name}`);
         }
         root.create({ intermediates: true });
+        let index = 0;
+        let written = 0;
         try {
-          for (const [index, chunk] of splitBase64Chunks(data, attachment.content).entries()) {
-            const frame = encodeChunkFrame(journalId, pageId, attachment, index, chunk);
+          for await (const bytes of chunks) {
+            if (bytes.length === 0) continue;
+            if (bytes.length > attachment.content.chunkSize) {
+              throw new Error(`Attachment stream chunk exceeds limit: ${attachment.name}`);
+            }
+            if (index >= attachment.content.chunkCount) {
+              throw new Error(`Too many attachment chunks: ${attachment.name}`);
+            }
+            written += bytes.length;
+            const frame = encodeChunkFrame(
+              journalId,
+              pageId,
+              attachment,
+              index,
+              uint8ToBase64(bytes),
+            );
             const inner = passwordKey ? await aesGcmEncrypt(frame, passwordKey) : frame;
-            const file = getChunkFile(root, index);
+            const file = getChunkFile(root, index++);
             file.create({ intermediates: true });
             file.write(await encryption.encrypt(inner));
+          }
+          if (
+            index !== attachment.content.chunkCount ||
+            written !== attachment.content.byteLength
+          ) {
+            throw new Error(`Attachment stream length mismatch: ${attachment.name}`);
           }
           const manifest = getChunkManifest(root);
           manifest.create({ intermediates: true });
@@ -1844,63 +1886,13 @@ export function createLocalStore(encryption: EncryptionService): LocalStore {
           if (root.exists) root.delete();
           throw error;
         }
-      }
-      const file = getAttachmentFile(journalId, pageId, attachment);
-      const toDeviceEncrypt = passwordKey ? await aesGcmEncrypt(data, passwordKey) : data;
-      const ciphertext = await encryption.encrypt(toDeviceEncrypt);
-      if (!file.exists) file.create({ intermediates: true });
-      file.write(ciphertext);
-      return file.uri;
-    },
-
-    async saveAttachmentStream(journalId, pageId, attachment, chunks, derivedKey): Promise<string> {
-      const passwordKey = attachment.encrypted ? requireUsableDerivedKey(derivedKey) : undefined;
-      if (attachment.content?.format !== 'canto-chunked-v1') {
-        throw new Error(`Chunked content descriptor required for attachment: ${attachment.name}`);
-      }
-      const root = getChunkRoot(journalId, pageId, attachment);
-      if (root.exists) {
-        throw new Error(`Attachment generation already exists: ${attachment.name}`);
-      }
-      root.create({ intermediates: true });
-      let index = 0;
-      let written = 0;
-      try {
-        for await (const bytes of chunks) {
-          if (bytes.length === 0) continue;
-          if (bytes.length > attachment.content.chunkSize) {
-            throw new Error(`Attachment stream chunk exceeds limit: ${attachment.name}`);
-          }
-          if (index >= attachment.content.chunkCount) {
-            throw new Error(`Too many attachment chunks: ${attachment.name}`);
-          }
-          written += bytes.length;
-          const frame = encodeChunkFrame(
-            journalId,
-            pageId,
-            attachment,
-            index,
-            uint8ToBase64(bytes),
-          );
-          const inner = passwordKey ? await aesGcmEncrypt(frame, passwordKey) : frame;
-          const file = getChunkFile(root, index++);
-          file.create({ intermediates: true });
-          file.write(await encryption.encrypt(inner));
-        }
-        if (index !== attachment.content.chunkCount || written !== attachment.content.byteLength) {
-          throw new Error(`Attachment stream length mismatch: ${attachment.name}`);
-        }
-        const manifest = getChunkManifest(root);
-        manifest.create({ intermediates: true });
-        manifest.write(await encryption.encrypt(JSON.stringify({ journalId, pageId, attachment })));
-        return root.uri;
-      } catch (error) {
-        if (root.exists) root.delete();
-        throw error;
+      } finally {
+        if (passwordKey) releaseAndZeroAesKey(passwordKey);
       }
     },
 
     async getAttachment(path: string, derivedKey?: Uint8Array): Promise<string | null> {
+      assertAttachmentPathInBounds(path);
       const file = new File(path);
       if (file.exists) {
         const deviceDecrypted = await encryption.decrypt(await file.text());
@@ -1939,6 +1931,7 @@ export function createLocalStore(encryption: EncryptionService): LocalStore {
     },
 
     async deleteAttachment(path: string): Promise<void> {
+      assertAttachmentPathInBounds(path);
       const file = new File(path);
       if (file.exists) file.delete();
       const root = new Directory(path);
@@ -1949,6 +1942,7 @@ export function createLocalStore(encryption: EncryptionService): LocalStore {
       if (!attachment.content || attachment.content.format !== 'canto-chunked-v1') {
         throw new Error(`Chunked content descriptor required for attachment: ${attachment.name}`);
       }
+      assertAttachmentPathInBounds(attachment.path);
       const root = new Directory(attachment.path);
       for (let index = 0; index < attachment.content.chunkCount; index++) {
         // A resumed web sync supplies only missing remote indexes. Do not open
@@ -1962,6 +1956,7 @@ export function createLocalStore(encryption: EncryptionService): LocalStore {
     },
 
     async forEachAttachmentDisplayChunk(attachment, visitor, derivedKey): Promise<void> {
+      assertAttachmentPathInBounds(attachment.path);
       if (attachment.content?.format !== 'canto-chunked-v1') {
         if (
           attachment.size === undefined ||
@@ -2058,6 +2053,11 @@ export function createLocalStore(encryption: EncryptionService): LocalStore {
     },
 
     async getAttachmentStorageSize(path: string) {
+      // A path outside this journal store (for example from an older app
+      // container) cannot exist here. Report it as missing, as sync did before
+      // the containment checks, without touching storage. Reads, deletes and
+      // streams still reject such paths.
+      if (!isAttachmentPathInBounds(path)) return { status: 'missing' as const };
       const file = new File(path);
       // File.size is metadata supplied by the filesystem; it deliberately does
       // not decrypt or materialize the legacy payload before the sync guard.
@@ -2072,260 +2072,291 @@ export function createLocalStore(encryption: EncryptionService): LocalStore {
       newKey: Uint8Array | undefined,
       onProgress?: (current: number, total: number) => void,
     ): Promise<ReencryptionResult> {
-      const drafts = getDraftsDir(journal.id);
-      if (drafts.exists && drafts.list().length > 0) throw new DraftsPendingError();
-      // Chunk roots are addressed by content generation. Rotate into new roots
-      // first, then publish pages which reference those roots. A failed copy
-      // therefore leaves every published page pointing at untouched content.
-      const replacementRoots: { oldRoot: Directory; newRoot: Directory }[] = [];
-      const transactionDir = getTransactionDir(`password-${generateUUID()}`);
-      const transaction: StorageTransaction = { phase: 'prepared', files: [] };
-      const skippedAttachments: ReencryptionResult['skippedAttachments'] = [];
-      const legacyAttachments = journal.pages
-        .filter((page) => !page.deleted)
-        .flatMap((page) => [...(page.images ?? []), ...(page.files ?? [])])
-        .filter((attachment) => !attachment.content);
-      // File.size is filesystem metadata. Never call text()/decrypt() until this
-      // guard has proved that a monolithic legacy value is below one chunk.
-      const unsafeLegacyPaths = new Set(
-        legacyAttachments
-          .filter((attachment) => {
-            const file = new File(attachment.path);
-            return !file.exists || file.size > LEGACY_ATTACHMENT_MEMORY_LIMIT_BYTES;
-          })
-          .map((attachment) => attachment.path),
-      );
-      const incompatible = legacyAttachments.find(
-        (attachment) => attachment.encrypted && unsafeLegacyPaths.has(attachment.path),
-      );
-      if (incompatible) {
-        throw new Error(`Cannot safely re-encrypt legacy attachment: ${incompatible.name}`);
-      }
-      const remapAttachments = (arr: Attachment[] | undefined): Attachment[] =>
-        (arr ?? []).map((attachment) => {
-          if (!attachment.content && unsafeLegacyPaths.has(attachment.path)) {
-            skippedAttachments.push({ name: attachment.name, size: attachment.size });
-            return { ...attachment, encrypted: false };
-          }
-          if (attachment.content?.format === 'canto-chunked-v1') {
-            return {
-              ...attachment,
-              encrypted: !!newKey,
-              content: { ...attachment.content, generation: generateUUID() },
-            };
-          }
-          return { ...attachment, encrypted: !!newKey };
-        });
-      const pages = journal.pages
-        .filter((page) => !page.deleted)
-        .map((page) => ({
-          ...page,
-          images: remapAttachments(page.images),
-          files: remapAttachments(page.files),
-        }));
-
-      const oldChunkRoots = new Set(
-        journal.pages
-          .flatMap((page) => [...(page.images ?? []), ...(page.files ?? [])])
-          .filter((attachment) => attachment.content?.format === 'canto-chunked-v1')
-          .map((attachment) => attachment.path),
-      );
-      const attachFiles = listFilesRecursively(getAttachmentsDir(journal.id)).filter(
-        (entry) =>
-          entry.name !== 'manifest' &&
-          !Array.from(oldChunkRoots).some((root) => entry.uri.startsWith(childPrefix(root))) &&
-          legacyAttachments.some(
-            (attachment) =>
-              attachment.path === entry.uri && !unsafeLegacyPaths.has(attachment.path),
-          ),
-      );
-      const chunkFrames = pages
-        .flatMap((page) => [...(page.images ?? []), ...(page.files ?? [])])
-        .reduce(
-          (count, attachment) =>
-            count +
-            (attachment.content?.format === 'canto-chunked-v1' ? attachment.content.chunkCount : 0),
-          0,
-        );
-      const total = chunkFrames + pages.length + attachFiles.length + 1;
-      let progress = 0;
-
+      assertUsableDerivedKey(oldKey);
+      assertUsableDerivedKey(newKey);
+      const oldKeyCopy = oldKey ? new Uint8Array(oldKey) : undefined;
+      const newKeyCopy = newKey ? new Uint8Array(newKey) : undefined;
       try {
-        transactionDir.create({ intermediates: true });
-        for (const page of pages) {
-          const oldPage = journal.pages.find((candidate) => candidate.id === page.id)!;
-          for (const kind of ['images', 'files'] as const) {
-            for (
-              let attachmentIndex = 0;
-              attachmentIndex < oldPage[kind].length;
-              attachmentIndex++
-            ) {
-              const oldAttachment = oldPage[kind][attachmentIndex];
-              const newAttachment = page[kind][attachmentIndex];
-              if (
-                oldAttachment.content?.format !== 'canto-chunked-v1' ||
-                newAttachment.content?.format !== 'canto-chunked-v1'
-              )
-                continue;
-              const oldRoot = new Directory(oldAttachment.path);
-              const newRoot = getChunkRoot(journal.id, page.id, newAttachment);
-              if (newRoot.exists) newRoot.delete();
-              newRoot.create({ intermediates: true });
-              // The manifest is also used by explicit reads, so it must carry
-              // the final root before it is encrypted and published.
-              newAttachment.path = newRoot.uri;
-              try {
-                for (let index = 0; index < oldAttachment.content.chunkCount; index++) {
-                  const oldChunk = getChunkFile(oldRoot, index);
-                  if (!oldChunk.exists)
-                    throw new Error(`Attachment chunk missing: ${oldAttachment.name} #${index}`);
-                  const frame = await decryptAttachmentFrame(
-                    await encryption.decrypt(await oldChunk.text()),
-                    oldAttachment.encrypted,
-                    oldKey,
-                  );
-                  const data = decodeChunkFrame(
-                    frame,
-                    journal.id,
-                    oldPage.id,
-                    oldAttachment,
-                    index,
-                  );
-                  const nextFrame = encodeChunkFrame(
-                    journal.id,
-                    page.id,
-                    newAttachment,
-                    index,
-                    data,
-                  );
-                  const inner =
-                    newAttachment.encrypted && newKey
-                      ? await aesGcmEncrypt(nextFrame, newKey)
-                      : nextFrame;
-                  const nextChunk = getChunkFile(newRoot, index);
-                  nextChunk.create({ intermediates: true });
-                  nextChunk.write(await encryption.encrypt(inner));
-                  onProgress?.(++progress, total);
-                }
-                const manifest = getChunkManifest(newRoot);
-                manifest.create({ intermediates: true });
-                manifest.write(
-                  await encryption.encrypt(
-                    JSON.stringify({
-                      journalId: journal.id,
-                      pageId: page.id,
-                      attachment: newAttachment,
-                    }),
-                  ),
-                );
-                replacementRoots.push({ oldRoot, newRoot });
-              } catch (error) {
+        const drafts = getDraftsDir(journal.id);
+        if (drafts.exists && drafts.list().length > 0) throw new DraftsPendingError();
+        // Chunk roots are addressed by content generation. Rotate into new roots
+        // first, then publish pages which reference those roots. A failed copy
+        // therefore leaves every published page pointing at untouched content.
+        const replacementRoots: { oldRoot: Directory; newRoot: Directory }[] = [];
+        const transactionDir = getTransactionDir(`password-${generateUUID()}`);
+        const transaction: StorageTransaction = { phase: 'prepared', files: [] };
+        const skippedAttachments: ReencryptionResult['skippedAttachments'] = [];
+        const legacyAttachments = journal.pages
+          .filter((page) => !page.deleted)
+          .flatMap((page) => [...(page.images ?? []), ...(page.files ?? [])])
+          .filter((attachment) => !attachment.content);
+        // File.size is filesystem metadata. Never call text()/decrypt() until this
+        // guard has proved that a monolithic legacy value is below one chunk.
+        const unsafeLegacyPaths = new Set(
+          legacyAttachments
+            .filter((attachment) => {
+              const file = new File(attachment.path);
+              return !file.exists || file.size > LEGACY_ATTACHMENT_MEMORY_LIMIT_BYTES;
+            })
+            .map((attachment) => attachment.path),
+        );
+        const incompatible = legacyAttachments.find(
+          (attachment) => attachment.encrypted && unsafeLegacyPaths.has(attachment.path),
+        );
+        if (incompatible) {
+          throw new Error(`Cannot safely re-encrypt legacy attachment: ${incompatible.name}`);
+        }
+        const remapAttachments = (arr: Attachment[] | undefined): Attachment[] =>
+          (arr ?? []).map((attachment) => {
+            if (!attachment.content && unsafeLegacyPaths.has(attachment.path)) {
+              skippedAttachments.push({ name: attachment.name, size: attachment.size });
+              return { ...attachment, encrypted: false };
+            }
+            if (attachment.content?.format === 'canto-chunked-v1') {
+              return {
+                ...attachment,
+                encrypted: !!newKeyCopy,
+                content: { ...attachment.content, generation: generateUUID() },
+              };
+            }
+            return { ...attachment, encrypted: !!newKeyCopy };
+          });
+        const activePages = journal.pages
+          .filter((page) => !page.deleted)
+          .map((page) => ({
+            ...page,
+            images: remapAttachments(page.images),
+            files: remapAttachments(page.files),
+          }));
+        const deletedPages = journal.pages.filter((page) => page.deleted);
+        const allReencryptedPages = [...activePages, ...deletedPages];
+
+        const oldChunkRoots = new Set(
+          journal.pages
+            .filter((page) => !page.deleted)
+            .flatMap((page) => [...(page.images ?? []), ...(page.files ?? [])])
+            .filter((attachment) => attachment.content?.format === 'canto-chunked-v1')
+            .map((attachment) => attachment.path),
+        );
+        const attachFiles = listFilesRecursively(getAttachmentsDir(journal.id)).filter(
+          (entry) =>
+            entry.name !== 'manifest' &&
+            !Array.from(oldChunkRoots).some((root) => entry.uri.startsWith(childPrefix(root))) &&
+            legacyAttachments.some(
+              (attachment) =>
+                attachment.path === entry.uri && !unsafeLegacyPaths.has(attachment.path),
+            ),
+        );
+        const chunkFrames = activePages
+          .flatMap((page) => [...(page.images ?? []), ...(page.files ?? [])])
+          .reduce(
+            (count, attachment) =>
+              count +
+              (attachment.content?.format === 'canto-chunked-v1'
+                ? attachment.content.chunkCount
+                : 0),
+            0,
+          );
+        const total = chunkFrames + allReencryptedPages.length + attachFiles.length + 1;
+        let progress = 0;
+
+        try {
+          transactionDir.create({ intermediates: true });
+          for (const page of activePages) {
+            const oldPage = journal.pages.find((candidate) => candidate.id === page.id)!;
+            for (const kind of ['images', 'files'] as const) {
+              for (
+                let attachmentIndex = 0;
+                attachmentIndex < oldPage[kind].length;
+                attachmentIndex++
+              ) {
+                const oldAttachment = oldPage[kind][attachmentIndex];
+                const newAttachment = page[kind][attachmentIndex];
+                if (
+                  oldAttachment.content?.format !== 'canto-chunked-v1' ||
+                  newAttachment.content?.format !== 'canto-chunked-v1'
+                )
+                  continue;
+                const oldRoot = new Directory(oldAttachment.path);
+                const newRoot = getChunkRoot(journal.id, page.id, newAttachment);
                 if (newRoot.exists) newRoot.delete();
-                throw error;
+                newRoot.create({ intermediates: true });
+                // The manifest is also used by explicit reads, so it must carry
+                // the final root before it is encrypted and published.
+                newAttachment.path = newRoot.uri;
+                try {
+                  for (let index = 0; index < oldAttachment.content.chunkCount; index++) {
+                    const oldChunk = getChunkFile(oldRoot, index);
+                    if (!oldChunk.exists)
+                      throw new Error(`Attachment chunk missing: ${oldAttachment.name} #${index}`);
+                    const frame = await decryptAttachmentFrame(
+                      await encryption.decrypt(await oldChunk.text()),
+                      oldAttachment.encrypted,
+                      oldKeyCopy,
+                    );
+                    const data = decodeChunkFrame(
+                      frame,
+                      journal.id,
+                      oldPage.id,
+                      oldAttachment,
+                      index,
+                    );
+                    const nextFrame = encodeChunkFrame(
+                      journal.id,
+                      page.id,
+                      newAttachment,
+                      index,
+                      data,
+                    );
+                    const inner =
+                      newAttachment.encrypted && newKeyCopy
+                        ? await aesGcmEncrypt(nextFrame, newKeyCopy)
+                        : nextFrame;
+                    const nextChunk = getChunkFile(newRoot, index);
+                    nextChunk.create({ intermediates: true });
+                    nextChunk.write(await encryption.encrypt(inner));
+                    onProgress?.(++progress, total);
+                  }
+                  const manifest = getChunkManifest(newRoot);
+                  manifest.create({ intermediates: true });
+                  manifest.write(
+                    await encryption.encrypt(
+                      JSON.stringify({
+                        journalId: journal.id,
+                        pageId: page.id,
+                        attachment: newAttachment,
+                      }),
+                    ),
+                  );
+                  replacementRoots.push({ oldRoot, newRoot });
+                } catch (error) {
+                  if (newRoot.exists) newRoot.delete();
+                  throw error;
+                }
               }
             }
           }
-        }
 
-        // Legacy content retains its existing behavior. It is separate from
-        // chunk roots so no published chunk is ever overwritten in place.
-        for (const entry of attachFiles) {
-          onProgress?.(++progress, total);
-          let plaintext = await encryption.decrypt(await entry.text());
-          if (oldKey) {
-            try {
-              plaintext = await aesGcmDecrypt(plaintext, oldKey);
-            } catch {
-              // This legacy payload did not have a journal-password layer.
+          // Legacy content retains its existing behavior. It is separate from
+          // chunk roots so no published chunk is ever overwritten in place.
+          for (const entry of attachFiles) {
+            onProgress?.(++progress, total);
+            let plaintext = await encryption.decrypt(await entry.text());
+            if (oldKeyCopy) {
+              try {
+                plaintext = await aesGcmDecrypt(plaintext, oldKeyCopy);
+              } catch {
+                // This legacy payload did not have a journal-password layer.
+              }
             }
+            const next = newKeyCopy ? await aesGcmEncrypt(plaintext, newKeyCopy) : plaintext;
+            transaction.files.push(
+              stageRawFile(
+                transactionDir,
+                transaction.files.length,
+                entry,
+                await encryption.encrypt(next),
+              ),
+            );
           }
-          const next = newKey ? await aesGcmEncrypt(plaintext, newKey) : plaintext;
+
+          // Re-encrypt EVERY persisted page, including soft-deleted tombstones,
+          // so a subsequent catalog rebuild never hits stale old-key tombstones.
+          for (const page of allReencryptedPages) {
+            onProgress?.(++progress, total);
+            const payload = JSON.stringify(page);
+            const inner = newKeyCopy ? await aesGcmEncrypt(payload, newKeyCopy) : payload;
+            transaction.files.push(
+              stageRawFile(
+                transactionDir,
+                transaction.files.length,
+                getPageFile(journal.id, page.id),
+                await encryption.encrypt(inner),
+              ),
+            );
+          }
+
+          // Rebuild and stage page-catalog.json under the new key inside the same
+          // transaction so the catalog is never stale or left unencrypted.
+          const catalogPayload = JSON.stringify(createPageCatalog(journal.id, allReencryptedPages));
+          const catalogInner = newKeyCopy
+            ? await aesGcmEncrypt(catalogPayload, newKeyCopy)
+            : catalogPayload;
           transaction.files.push(
             stageRawFile(
               transactionDir,
               transaction.files.length,
-              entry,
-              await encryption.encrypt(next),
+              getPageCatalogFile(journal.id),
+              await encryption.encrypt(catalogInner),
             ),
           );
-        }
 
-        for (const page of pages) {
           onProgress?.(++progress, total);
-          const payload = JSON.stringify(page);
-          const inner = newKey ? await aesGcmEncrypt(payload, newKey) : payload;
+          // eslint-disable-next-line @typescript-eslint/no-unused-vars
+          const { pages: _pages, ...metadata } = journal;
+          const metadataPayload = JSON.stringify(metadata);
+          const metadataInner = newKeyCopy
+            ? await aesGcmEncrypt(metadataPayload, newKeyCopy)
+            : metadataPayload;
           transaction.files.push(
             stageRawFile(
               transactionDir,
               transaction.files.length,
-              getPageFile(journal.id, page.id),
-              await encryption.encrypt(inner),
+              getMetadataFile(journal.id),
+              await encryption.encrypt(metadataInner),
             ),
           );
-        }
 
-        onProgress?.(++progress, total);
-        // eslint-disable-next-line @typescript-eslint/no-unused-vars
-        const { pages: _pages, ...metadata } = journal;
-        const metadataPayload = JSON.stringify(metadata);
-        const metadataInner = newKey
-          ? await aesGcmEncrypt(metadataPayload, newKey)
-          : metadataPayload;
-        transaction.files.push(
-          stageRawFile(
-            transactionDir,
-            transaction.files.length,
-            getMetadataFile(journal.id),
-            await encryption.encrypt(metadataInner),
-          ),
-        );
+          const index = await readIndex();
+          const entry: Journal = {
+            id: journal.id,
+            title: journal.title,
+            icon: journal.icon,
+            date: journal.date,
+            secure: journal.secure,
+            salt: journal.salt,
+            biometric: journal.biometric,
+            kdfIterations: journal.kdfIterations,
+            themeOverride: journal.settings.themeOverride,
+          };
+          const existing = index.journals.findIndex((j) => j.id === journal.id);
+          if (existing >= 0) index.journals[existing] = entry;
+          else index.journals.push(entry);
+          transaction.files.push(
+            stageRawFile(
+              transactionDir,
+              transaction.files.length,
+              getJournalsIndexFile(),
+              await encryption.encrypt(JSON.stringify(index)),
+            ),
+          );
+          transaction.newRoots = replacementRoots.map(({ newRoot }) => newRoot.uri);
+          transaction.oldRoots = replacementRoots.map(({ oldRoot }) => oldRoot.uri);
+          writeTransactionMarker(transactionDir, transaction);
+          transaction.phase = 'committing';
+          writeTransactionMarker(transactionDir, transaction);
+          await applyStorageTransaction(transaction);
+          retireTransaction(transactionDir, () => barrier.seal());
 
-        const index = await readIndex();
-        const entry: Journal = {
-          id: journal.id,
-          title: journal.title,
-          icon: journal.icon,
-          date: journal.date,
-          secure: journal.secure,
-          salt: journal.salt,
-          biometric: journal.biometric,
-          kdfIterations: journal.kdfIterations,
-          themeOverride: journal.settings.themeOverride,
-        };
-        const existing = index.journals.findIndex((j) => j.id === journal.id);
-        if (existing >= 0) index.journals[existing] = entry;
-        else index.journals.push(entry);
-        transaction.files.push(
-          stageRawFile(
-            transactionDir,
-            transaction.files.length,
-            getJournalsIndexFile(),
-            await encryption.encrypt(JSON.stringify(index)),
-          ),
-        );
-        transaction.newRoots = replacementRoots.map(({ newRoot }) => newRoot.uri);
-        transaction.oldRoots = replacementRoots.map(({ oldRoot }) => oldRoot.uri);
-        writeTransactionMarker(transactionDir, transaction);
-        transaction.phase = 'committing';
-        writeTransactionMarker(transactionDir, transaction);
-        await applyStorageTransaction(transaction);
-        retireTransaction(transactionDir);
-
-        // Pages and metadata now reference each new root. Cleanup is strictly
-        // after publication and failure only leaks old files for later cleanup.
-        return { skippedAttachments };
-      } catch (error) {
-        if (transaction.phase === 'prepared') {
-          for (const { newRoot } of replacementRoots) {
-            try {
-              if (newRoot.exists) newRoot.delete();
-            } catch {
-              // Best-effort cleanup of an unreferenced replacement root.
+          // Pages and metadata now reference each new root. Cleanup is strictly
+          // after publication and failure only leaks old files for later cleanup.
+          return { skippedAttachments };
+        } catch (error) {
+          if (transaction.phase === 'prepared') {
+            for (const { newRoot } of replacementRoots) {
+              try {
+                if (newRoot.exists) newRoot.delete();
+              } catch {
+                // Best-effort cleanup of an unreferenced replacement root.
+              }
             }
+            if (transactionDir.exists) transactionDir.delete();
           }
-          if (transactionDir.exists) transactionDir.delete();
+          throw error;
         }
-        throw error;
+      } finally {
+        if (oldKeyCopy) releaseAndZeroAesKey(oldKeyCopy);
+        if (newKeyCopy) releaseAndZeroAesKey(newKeyCopy);
       }
     },
 

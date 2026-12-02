@@ -725,15 +725,25 @@ describe('Cross-platform sync E2E', () => {
       const ne2 = new SyncEngine(native.local, ne2Store);
       await ne2.sync('j1', SYNC_KEY);
 
-      // Web syncs — remote index has p1 deleted=true.
-      // Deletion propagates: remote deletion wins regardless of timestamp.
+      // Web syncs — remote index has p1 deleted=true at 2000, but the web
+      // edit (5000) is newer, so it is republished instead of deleted (H12).
       const we1Store = new GDriveRemoteStore();
       await connectStore(we1Store);
       const we = new SyncEngine(web.local, we1Store);
       const webResult = await we.sync('j1', SYNC_KEY);
 
-      // Deletion propagated from native to web
-      expect(webResult.deleted).toContain('p1');
+      expect(webResult.deleted).not.toContain('p1');
+      expect(webResult.uploaded).toContain('p1');
+      expect((await web.local.getPage('j1', 'p1', SYNC_KEY))?.deleted).toBeFalsy();
+      expect((await we1Store.downloadSyncIndex('j1'))?.p1).toEqual({ modified: 5000 });
+
+      // Native's older deletion loses: it pulls the surviving edit.
+      const ne3Store = new GDriveRemoteStore();
+      await connectStore(ne3Store);
+      await new SyncEngine(native.local, ne3Store).sync('j1', SYNC_KEY);
+      const restored = await native.local.getPage('j1', 'p1', SYNC_KEY);
+      expect(restored?.deleted).toBeFalsy();
+      expect(restored?.text).toBe('Still alive');
     });
 
     it('attachment survives text-only edit across platforms', async () => {

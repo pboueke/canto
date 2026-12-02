@@ -10,17 +10,10 @@ import { LanguagePickerModal } from '@/components/home/LanguagePickerModal';
 import { SecuritySettingsModal } from '@/components/home/SecuritySettingsModal';
 import { DevMenu } from '@/components/dev/DevMenu';
 import { webModalContent } from '@/styles/web';
+import { type ThemeName, THEME_DISPLAY_NAMES } from '@/styles/themes';
+import { PrivacyShield } from '@/components/common/PrivacyShield';
 
 const CANTO_REPO_URL = 'https://github.com/pboueke/canto';
-
-const THEME_DISPLAY_NAMES: Record<string, string> = {
-  light: 'Light',
-  dark: 'Dark',
-  monokai: 'Monokai',
-  solarized: 'Solarized',
-  nord: 'Nord',
-  dracula: 'Dracula',
-};
 
 type ChangelogTab = 'changelog' | 'dependencies';
 
@@ -50,7 +43,7 @@ export function InfoBox({ devUnlocked }: InfoBoxProps) {
       })
       .catch((err) => {
         console.error('Failed to load changelog:', err);
-        setChangelog('Failed to load changelog');
+        setChangelog(t.help.changelogLoadError);
       });
   }, []);
 
@@ -76,7 +69,7 @@ export function InfoBox({ devUnlocked }: InfoBoxProps) {
         accessibilityRole="button"
       >
         <Text style={[styles.label, { color: theme.colors.text, fontFamily: theme.fonts.regular }]}>
-          {t.settings.appearance}: {THEME_DISPLAY_NAMES[theme.name] ?? theme.name}
+          {t.settings.appearance}: {THEME_DISPLAY_NAMES[theme.name as ThemeName] ?? theme.name}
         </Text>
       </Pressable>
 
@@ -108,7 +101,7 @@ export function InfoBox({ devUnlocked }: InfoBoxProps) {
         <Text
           style={[styles.link, { color: theme.colors.primary, fontFamily: theme.fonts.regular }]}
         >
-          About Canto
+          {t.help.about}
         </Text>
       </Pressable>
 
@@ -261,7 +254,7 @@ export function InfoBox({ devUnlocked }: InfoBoxProps) {
               </ScrollView>
             )}
 
-            {devUnlocked && (
+            {__DEV__ && devUnlocked && (
               <Pressable
                 onPress={() => {
                   setShowChangelog(false);
@@ -297,6 +290,7 @@ export function InfoBox({ devUnlocked }: InfoBoxProps) {
             </Pressable>
           </View>
         </View>
+        <PrivacyShield />
       </Modal>
 
       <Modal
@@ -364,9 +358,12 @@ export function InfoBox({ devUnlocked }: InfoBoxProps) {
             </Pressable>
           </View>
         </View>
+        <PrivacyShield />
       </Modal>
 
-      <DevMenu visible={showDevMenu} onClose={() => setShowDevMenu(false)} />
+      {__DEV__ && devUnlocked && (
+        <DevMenu visible={showDevMenu} onClose={() => setShowDevMenu(false)} />
+      )}
     </View>
   );
 }

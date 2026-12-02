@@ -6,7 +6,6 @@ const config = {
     '^@/(.*)$': '<rootDir>/src/$1',
     '^@noble/ciphers/(.*)\\.js$': '<rootDir>/node_modules/@noble/ciphers/$1.js',
     '^@noble/hashes/(.*)\\.js$': '<rootDir>/node_modules/@noble/hashes/$1.js',
-    '^expo-file-system/next$': '<rootDir>/src/__mocks__/expo-file-system-next.ts',
     '^expo-auth-session/providers/google$':
       '<rootDir>/src/__mocks__/expo-auth-session-providers-google.ts',
     '^expo-auth-session$': '<rootDir>/src/__mocks__/expo-auth-session.ts',

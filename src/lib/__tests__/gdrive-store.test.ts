@@ -173,10 +173,11 @@ describe('GDriveRemoteStore', () => {
           modifiedTime: '',
         },
       ]);
-      // Read registry content
-      mockedApi.getFileContent.mockResolvedValueOnce(
-        JSON.stringify([{ id: 'j1', title: 'Journal 1', encrypted: false }]),
-      );
+      // Read registry content (with its ETag)
+      mockedApi.getFileContentWithEtag.mockResolvedValueOnce({
+        content: JSON.stringify([{ id: 'j1', title: 'Journal 1', encrypted: false }]),
+        etag: '"r1"',
+      });
 
       const result = await store.listRemoteJournals();
       expect(result).toHaveLength(1);
@@ -218,10 +219,7 @@ describe('GDriveRemoteStore', () => {
         mimeType: 'application/json',
         modifiedTime: '',
       });
-      // getRegistryFileId (registry not found)
-      mockedApi.listFiles.mockResolvedValueOnce([]);
-      // readRegistry returns empty (no file)
-      // getRegistryFileId again for write (not found)
+      // updateRegistry: getRegistryFileId (registry not found), so it is created
       mockedApi.listFiles.mockResolvedValueOnce([]);
       // createFile for registry
       mockedApi.createFile.mockResolvedValueOnce({
@@ -238,6 +236,18 @@ describe('GDriveRemoteStore', () => {
         TOKEN,
         expect.objectContaining({ name: 'meta.json' }),
         expect.any(String),
+        'drive',
+        undefined,
+      );
+      // Verify the registry was created in appDataFolder with the new entry
+      expect(mockedApi.createFile).toHaveBeenCalledWith(
+        TOKEN,
+        { name: 'canto-journals.json', mimeType: 'application/json' },
+        JSON.stringify([
+          { id: journal.id, title: journal.title, encrypted: journal.secure, salt: journal.salt },
+        ]),
+        'appDataFolder',
+        undefined,
       );
     });
   });
@@ -288,6 +298,8 @@ describe('GDriveRemoteStore', () => {
         TOKEN,
         expect.objectContaining({ name: 'p1.json' }),
         JSON.stringify(page),
+        'drive',
+        undefined,
       );
     });
 
@@ -494,7 +506,7 @@ describe('GDriveRemoteStore', () => {
       mockedApi.deleteFile.mockResolvedValueOnce(undefined);
 
       await store.deletePage('journal-1', 'p1');
-      expect(mockedApi.deleteFile).toHaveBeenCalledWith(TOKEN, 'page-id');
+      expect(mockedApi.deleteFile).toHaveBeenCalledWith(TOKEN, 'page-id', undefined);
     });
   });
 
@@ -567,7 +579,10 @@ describe('GDriveRemoteStore', () => {
           modifiedTime: '',
         },
       ]);
-      mockedApi.getFileContent.mockResolvedValueOnce('login required');
+      mockedApi.getFileContentWithEtag.mockResolvedValueOnce({
+        content: 'login required',
+        etag: null,
+      });
 
       await expect(store.listRemoteJournals()).rejects.toThrow('Invalid JSON in registry');
     });
@@ -581,7 +596,10 @@ describe('GDriveRemoteStore', () => {
           modifiedTime: '',
         },
       ]);
-      mockedApi.getFileContent.mockResolvedValueOnce('not json at all');
+      mockedApi.getFileContentWithEtag.mockResolvedValueOnce({
+        content: 'not json at all',
+        etag: null,
+      });
 
       await expect(store.listRemoteJournals()).rejects.toThrow('Invalid JSON in registry');
       // Verify the raw content is NOT in the error
@@ -707,7 +725,7 @@ describe('GDriveRemoteStore', () => {
       mockedApi.deleteFile.mockResolvedValueOnce(undefined);
 
       await store.deleteAttachment('gdrive://journal-1/attachments/photo.jpg');
-      expect(mockedApi.deleteFile).toHaveBeenCalledWith(TOKEN, 'att-file-id');
+      expect(mockedApi.deleteFile).toHaveBeenCalledWith(TOKEN, 'att-file-id', undefined);
     });
 
     it('does nothing when attachment file not found on Drive', async () => {
@@ -761,6 +779,8 @@ describe('GDriveRemoteStore', () => {
         TOKEN,
         expect.objectContaining({ name: 'photo.jpg', mimeType: 'application/octet-stream' }),
         'binary-data',
+        'drive',
+        undefined,
       );
     });
 
@@ -1002,11 +1022,11 @@ describe('GDriveRemoteStore', () => {
         { id: 'first', name: 'canto-journals.json', mimeType: '', modifiedTime: '2026-01-01' },
         { id: 'second', name: 'canto-journals.json', mimeType: '', modifiedTime: '2026-01-01' },
       ]);
-      mockedApi.getFileContent.mockResolvedValueOnce('[]');
+      mockedApi.getFileContentWithEtag.mockResolvedValueOnce({ content: '[]', etag: '"r1"' });
 
       await store.listRemoteJournals();
 
-      expect(mockedApi.getFileContent).toHaveBeenCalledWith(TOKEN, 'first');
+      expect(mockedApi.getFileContentWithEtag).toHaveBeenCalledWith(TOKEN, 'first', undefined);
     });
 
     it('handles absent immutable index listings while deciding not to compact', async () => {
@@ -1021,11 +1041,18 @@ describe('GDriveRemoteStore', () => {
     it('does not issue a Drive deletion when an uncached journal folder is absent', async () => {
       await store.connect({ accessToken: TOKEN });
       internals().fileIdCache.set('folder:root/Canto', 'root');
-      mockedApi.listFiles.mockResolvedValueOnce([]).mockResolvedValueOnce([]);
+      // journal folders by name, hidden index files, registry lookup
+      mockedApi.listFiles
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([]);
 
       await store.deleteJournal('journal-1');
 
       expect(mockedApi.deleteFile).not.toHaveBeenCalled();
+      // The journal was absent from the (missing) registry, so nothing is written.
+      expect(mockedApi.createFile).not.toHaveBeenCalled();
+      expect(mockedApi.updateFile).not.toHaveBeenCalled();
     });
 
     it('does not replace an equally deleted compatibility-index entry', async () => {
@@ -1033,10 +1060,16 @@ describe('GDriveRemoteStore', () => {
       mockedApi.listFiles.mockResolvedValueOnce([
         { id: 'index', name: 'index.json', mimeType: '', modifiedTime: '' },
       ]);
-      mockedApi.getFileContentWithEtag.mockResolvedValueOnce({
-        content: JSON.stringify({ p1: { modified: 1, deleted: true } }),
-        etag: 'etag',
-      });
+      // Probe of the cached id, then the conditional read-modify-write read.
+      mockedApi.getFileContentWithEtag
+        .mockResolvedValueOnce({
+          content: JSON.stringify({ p1: { modified: 1, deleted: true } }),
+          etag: 'etag',
+        })
+        .mockResolvedValueOnce({
+          content: JSON.stringify({ p1: { modified: 1, deleted: true } }),
+          etag: 'etag',
+        });
       mockedApi.updateFile.mockResolvedValueOnce({
         id: 'index',
         name: 'index.json',
@@ -1047,6 +1080,14 @@ describe('GDriveRemoteStore', () => {
       await expect(
         internals().updateCompatibilitySyncIndex('journal', { p1: { modified: 1, deleted: true } }),
       ).resolves.toBe(true);
+      expect(mockedApi.updateFile).toHaveBeenCalledWith(
+        TOKEN,
+        'index',
+        { name: 'index.json', mimeType: 'application/json' },
+        JSON.stringify({ p1: { modified: 1, deleted: true } }),
+        undefined,
+        'etag',
+      );
     });
 
     it('compacts a threshold-sized immutable delta set during a normal checkpoint', async () => {
@@ -1110,12 +1151,15 @@ describe('GDriveRemoteStore', () => {
         { id: 'index', name: 'index.json', mimeType: '', modifiedTime: '' },
       ]);
       mockedApi.getFileContentWithEtag
-        .mockResolvedValueOnce({ content: '{}', etag: 'etag' })
-        .mockResolvedValueOnce({ content: '{}', etag: null });
+        .mockResolvedValueOnce({ content: '{}', etag: 'etag' }) // cached-id probe
+        .mockResolvedValueOnce({ content: '{}', etag: 'etag' }) // first attempt
+        .mockResolvedValueOnce({ content: '{}', etag: null }); // retry: no ETag
       const conflict = Object.assign(Object.create(api.GDriveApiError.prototype), { status: 412 });
       mockedApi.updateFile.mockRejectedValueOnce(conflict);
 
       await expect(internals().updateCompatibilitySyncIndex('journal', {})).resolves.toBe(false);
+      expect(mockedApi.updateFile).toHaveBeenCalledTimes(1);
+      expect(mockedApi.getFileContentWithEtag).toHaveBeenCalledTimes(3);
     });
 
     it('compacts multiple prior snapshots after a successful sync', async () => {
@@ -1251,6 +1295,7 @@ describe('GDriveRemoteStore', () => {
         'page-file-id',
         expect.objectContaining({ name: 'p1.json' }),
         JSON.stringify(updatedPage),
+        undefined,
       );
     });
   });
@@ -1292,10 +1337,11 @@ describe('GDriveRemoteStore', () => {
           modifiedTime: '',
         },
       ]);
-      mockedApi.getFileContent.mockResolvedValueOnce(
-        JSON.stringify([{ id: 'journal-1', title: 'Old Title', encrypted: false }]),
-      );
-      // writeRegistry: getRegistryFileId (cached from readRegistry), so updateFile
+      mockedApi.getFileContentWithEtag.mockResolvedValueOnce({
+        content: JSON.stringify([{ id: 'journal-1', title: 'Old Title', encrypted: false }]),
+        etag: '"r1"',
+      });
+      // conditional write of the same registry file, guarded by its ETag
       mockedApi.updateFile.mockResolvedValueOnce({
         id: 'reg-id',
         name: 'canto-journals.json',
@@ -1314,19 +1360,23 @@ describe('GDriveRemoteStore', () => {
       const registryContent = JSON.parse(updateCalls[0][3] as string);
       expect(registryContent).toHaveLength(1);
       expect(registryContent[0].title).toBe('Test Journal');
+      expect(updateCalls[0][1]).toBe('reg-id');
+      expect(updateCalls[0][5]).toBe('"r1"');
     });
   });
 
   describe('deleteJournal', () => {
+    const folder = (id: string, name: string) => ({
+      id,
+      name,
+      mimeType: 'application/vnd.google-apps.folder',
+      modifiedTime: '',
+    });
+    const cacheOf = (target: GDriveRemoteStore) =>
+      (target as unknown as { fileIdCache: Map<string, string> }).fileIdCache;
+
     it('deletes journal folder when cached and cleans up cache entries', async () => {
       await store.connect({ accessToken: TOKEN });
-
-      const folder = (id: string, name: string) => ({
-        id,
-        name,
-        mimeType: 'application/vnd.google-apps.folder',
-        modifiedTime: '',
-      });
 
       // First, populate the cache by resolving journal folder
       mockedApi.listFiles.mockResolvedValueOnce([folder('root-id', 'Canto')]);
@@ -1342,48 +1392,73 @@ describe('GDriveRemoteStore', () => {
 
       await store.uploadPage('journal-1', 'p1', JSON.stringify(makePage('p1', 1000)));
 
-      // Now delete — the journal folder should be cached
-      mockedApi.deleteFile.mockResolvedValueOnce(undefined);
-      // readRegistry (no registry file)
+      // Now delete — journal folders are always listed by name under the root
+      mockedApi.listFiles.mockResolvedValueOnce([folder('j-folder-id', 'journal-1')]);
+      // hidden appDataFolder index files
       mockedApi.listFiles.mockResolvedValueOnce([]);
+      // registry lookup (no registry file)
+      mockedApi.listFiles.mockResolvedValueOnce([]);
+      mockedApi.deleteFile.mockResolvedValueOnce(undefined);
 
       await store.deleteJournal('journal-1');
-      expect(mockedApi.deleteFile).toHaveBeenCalledWith(TOKEN, 'j-folder-id');
+      expect(mockedApi.deleteFile).toHaveBeenCalledTimes(1);
+      expect(mockedApi.deleteFile).toHaveBeenCalledWith(TOKEN, 'j-folder-id', undefined);
+
+      // The journal folder and everything cached beneath it are forgotten.
+      const cache = cacheOf(store);
+      expect(cache.get('folder:root/Canto')).toBe('root-id');
+      expect(cache.has('folder:root-id/journal-1')).toBe(false);
+      expect(cache.has('folder:j-folder-id/pages')).toBe(false);
+      expect(cache.has('file:pages-id/p1.json')).toBe(false);
     });
 
-    it('deletes journal folder when not cached (L345-351)', async () => {
+    it('deletes every duplicate journal folder and its hidden index files when not cached', async () => {
       await store.connect({ accessToken: TOKEN });
-
-      const folder = (id: string, name: string) => ({
-        id,
-        name,
-        mimeType: 'application/vnd.google-apps.folder',
-        modifiedTime: '',
-      });
 
       // getRootFolderId
       mockedApi.listFiles.mockResolvedValueOnce([folder('root-id', 'Canto')]);
-      // Journal folder not cached — lookup by listing
-      mockedApi.listFiles.mockResolvedValueOnce([folder('j-folder-id', 'journal-1')]);
-      mockedApi.deleteFile.mockResolvedValueOnce(undefined);
-      // readRegistry (no registry file)
+      // Journal folders by name — Drive permits duplicates
+      mockedApi.listFiles.mockResolvedValueOnce([
+        folder('j-folder-id', 'journal-1'),
+        folder('j-folder-dup', 'journal-1'),
+      ]);
+      // Hidden appDataFolder index files: only exact names for this journal
+      mockedApi.listFiles.mockResolvedValueOnce([
+        {
+          id: 'hidden-v2',
+          name: 'canto-sync-index-v1-journal-1-index-v2-00000000-0000-4000-8000-000000000001.json',
+          mimeType: 'application/json',
+          modifiedTime: '',
+        },
+        {
+          id: 'hidden-v3',
+          name: 'canto-sync-index-v1-journal-1-index-v3-00000000-0000-4000-8000-000000000002.json',
+          mimeType: 'application/json',
+          modifiedTime: '',
+        },
+        {
+          id: 'sibling-journal',
+          name: 'canto-sync-index-v1-journal-1-x-index-v2-00000000-0000-4000-8000-000000000003.json',
+          mimeType: 'application/json',
+          modifiedTime: '',
+        },
+      ]);
+      // registry lookup (no registry file)
       mockedApi.listFiles.mockResolvedValueOnce([]);
 
       await store.deleteJournal('journal-1');
-      expect(mockedApi.deleteFile).toHaveBeenCalledWith(TOKEN, 'j-folder-id');
+      expect(mockedApi.deleteFile).toHaveBeenCalledWith(TOKEN, 'j-folder-id', undefined);
+      expect(mockedApi.deleteFile).toHaveBeenCalledWith(TOKEN, 'j-folder-dup', undefined);
+      expect(mockedApi.deleteFile).toHaveBeenCalledWith(TOKEN, 'hidden-v2', undefined);
+      expect(mockedApi.deleteFile).toHaveBeenCalledWith(TOKEN, 'hidden-v3', undefined);
+      expect(mockedApi.deleteFile).not.toHaveBeenCalledWith(TOKEN, 'sibling-journal', undefined);
+      expect(mockedApi.deleteFile).toHaveBeenCalledTimes(4);
     });
 
     it('deletes cached journal folder and clears cache (L349-357)', async () => {
       // Use a fresh store
       const freshStore = new GDriveRemoteStore();
       await freshStore.connect({ accessToken: TOKEN });
-
-      const folder = (id: string, name: string) => ({
-        id,
-        name,
-        mimeType: 'application/vnd.google-apps.folder',
-        modifiedTime: '',
-      });
 
       // First, populate the cache by uploading a page (resolves all folders)
       mockedApi.listFiles.mockResolvedValueOnce([folder('root-id', 'Canto')]);
@@ -1399,31 +1474,30 @@ describe('GDriveRemoteStore', () => {
 
       await freshStore.uploadPage('journal-1', 'p1', JSON.stringify(makePage('p1', 1000)));
 
-      // Now delete the journal — folder ID should be cached
+      // The name listing does not return the cached folder (e.g. eventual
+      // consistency); the cached id is still deleted.
+      mockedApi.listFiles.mockResolvedValueOnce([]); // journal folders by name
+      mockedApi.listFiles.mockResolvedValueOnce([]); // hidden index files
+      mockedApi.listFiles.mockResolvedValueOnce([]); // registry — no registry file
       mockedApi.deleteFile.mockResolvedValueOnce(undefined);
-      // readRegistry — no registry file
-      mockedApi.listFiles.mockResolvedValueOnce([]);
 
       await freshStore.deleteJournal('journal-1');
-      expect(mockedApi.deleteFile).toHaveBeenCalledWith(TOKEN, 'j-id');
+      expect(mockedApi.deleteFile).toHaveBeenCalledWith(TOKEN, 'j-id', undefined);
+      expect(cacheOf(freshStore).has('folder:root-id/journal-1')).toBe(false);
+      expect(cacheOf(freshStore).has('folder:j-id/pages')).toBe(false);
     });
 
     it('deletes journal and removes from registry', async () => {
       await store.connect({ accessToken: TOKEN });
 
-      const folder = (id: string, name: string) => ({
-        id,
-        name,
-        mimeType: 'application/vnd.google-apps.folder',
-        modifiedTime: '',
-      });
-
       // getRootFolderId
       mockedApi.listFiles.mockResolvedValueOnce([folder('root-id', 'Canto')]);
-      // Journal folder not cached
+      // Journal folders by name
       mockedApi.listFiles.mockResolvedValueOnce([folder('j-folder-id', 'journal-1')]);
+      // hidden index files
+      mockedApi.listFiles.mockResolvedValueOnce([]);
       mockedApi.deleteFile.mockResolvedValueOnce(undefined);
-      // readRegistry — has the journal
+      // updateRegistry — the registry has the journal
       mockedApi.listFiles.mockResolvedValueOnce([
         {
           id: 'reg-id',
@@ -1432,18 +1506,11 @@ describe('GDriveRemoteStore', () => {
           modifiedTime: '',
         },
       ]);
-      mockedApi.getFileContent.mockResolvedValueOnce(
-        JSON.stringify([{ id: 'journal-1', title: 'Test', encrypted: false }]),
-      );
-      // writeRegistry (update existing registry file)
-      mockedApi.listFiles.mockResolvedValueOnce([
-        {
-          id: 'reg-id',
-          name: 'canto-journals.json',
-          mimeType: 'application/json',
-          modifiedTime: '',
-        },
-      ]);
+      mockedApi.getFileContentWithEtag.mockResolvedValueOnce({
+        content: JSON.stringify([{ id: 'journal-1', title: 'Test', encrypted: false }]),
+        etag: '"r1"',
+      });
+      // conditional write of the registry
       mockedApi.updateFile.mockResolvedValueOnce({
         id: 'reg-id',
         name: 'canto-journals.json',
@@ -1452,8 +1519,15 @@ describe('GDriveRemoteStore', () => {
       });
 
       await store.deleteJournal('journal-1');
-      expect(mockedApi.deleteFile).toHaveBeenCalledWith(TOKEN, 'j-folder-id');
-      expect(mockedApi.updateFile).toHaveBeenCalled();
+      expect(mockedApi.deleteFile).toHaveBeenCalledWith(TOKEN, 'j-folder-id', undefined);
+      expect(mockedApi.updateFile).toHaveBeenCalledWith(
+        TOKEN,
+        'reg-id',
+        { name: 'canto-journals.json' },
+        '[]',
+        undefined,
+        '"r1"',
+      );
     });
   });
 
@@ -1517,50 +1591,59 @@ describe('GDriveRemoteStore', () => {
         mimeType: 'application/vnd.google-apps.folder',
         modifiedTime: '',
       });
+      // Generations are generateUUID() values; GC only recognises UUID-shaped ones.
+      const KEEP = '11111111-1111-4111-8111-111111111111';
+      const OLD = '22222222-2222-4222-8222-222222222222';
+      const MISSING = '33333333-3333-4333-8333-333333333333';
+      const chunk = (id: string, name: string) => ({
+        id,
+        name,
+        mimeType: 'application/octet-stream',
+        modifiedTime: '',
+      });
       const chunks = [
-        {
-          id: 'old-0',
-          name: 'chunk-v1-att-old-0',
-          mimeType: 'application/octet-stream',
-          modifiedTime: '',
-        },
-        {
-          id: 'keep-0',
-          name: 'chunk-v1-att-keep-0',
-          mimeType: 'application/octet-stream',
-          modifiedTime: '',
-        },
-        {
-          id: 'old-1',
-          name: 'chunk-v1-att-old-1',
-          mimeType: 'application/octet-stream',
-          modifiedTime: '',
-        },
+        chunk('old-0', `chunk-v1-att-${OLD}-0`),
+        chunk('keep-0', `chunk-v1-att-${KEEP}-0`),
+        chunk('old-1', `chunk-v1-att-${OLD}-1`),
+        chunk('legacy-0', 'chunk-v1-att-0'),
+        // Siblings that `contains` also matches but which belong to attachment `att-b`
+        chunk('sibling-0', `chunk-v1-att-b-${OLD}-0`),
+        chunk('sibling-legacy', 'chunk-v1-att-b-0'),
+        // Not one of ours: non-UUID generation
+        chunk('foreign', 'chunk-v1-att-not-a-uuid-0'),
       ];
       mockedApi.listFiles.mockImplementation(async (_token, query) => {
         if (query.includes("name = 'Canto'")) return [folder('root', 'Canto')];
         if (query.includes("name = 'journal-1'")) return [folder('journal', 'journal-1')];
         if (query.includes("name = 'attachments'")) return [folder('attachments', 'attachments')];
-        if (query.includes("name = 'chunk-v1-att-keep-0'")) return [chunks[1]];
-        if (query.includes("name = 'chunk-v1-att-missing-0'")) return [];
+        if (query.includes(`name = 'chunk-v1-att-${KEEP}-0'`)) return [chunks[1]];
+        if (query.includes(`name = 'chunk-v1-att-${MISSING}-0'`)) return [];
         if (query.includes("name contains 'chunk-v1-att-'")) return chunks;
         return [];
       });
       mockedApi.getFileContent.mockResolvedValue('encrypted-chunk');
 
-      await expect(store.downloadAttachmentChunk('journal-1', 'att', 'keep', 0)).resolves.toBe(
+      await expect(store.downloadAttachmentChunk('journal-1', 'att', KEEP, 0)).resolves.toBe(
         'encrypted-chunk',
       );
       await expect(
-        store.downloadAttachmentChunk('journal-1', 'att', 'missing', 0),
+        store.downloadAttachmentChunk('journal-1', 'att', MISSING, 0),
       ).resolves.toBeNull();
-      await store.deleteAttachmentChunk('journal-1', 'att', 'keep', 0);
-      await store.deleteAttachmentChunk('journal-1', 'att', 'missing', 0);
-      await store.deleteAttachmentGenerationsExcept('journal-1', 'att', 'keep');
+      await store.deleteAttachmentChunk('journal-1', 'att', KEEP, 0);
+      await store.deleteAttachmentChunk('journal-1', 'att', MISSING, 0);
+      expect(mockedApi.deleteFile).toHaveBeenCalledWith(TOKEN, 'keep-0', undefined);
+      mockedApi.deleteFile.mockClear();
 
-      expect(mockedApi.deleteFile).toHaveBeenCalledWith(TOKEN, 'keep-0');
+      await store.deleteAttachmentGenerationsExcept('journal-1', 'att', KEEP);
+
       expect(mockedApi.deleteFile).toHaveBeenCalledWith(TOKEN, 'old-0');
       expect(mockedApi.deleteFile).toHaveBeenCalledWith(TOKEN, 'old-1');
+      expect(mockedApi.deleteFile).toHaveBeenCalledWith(TOKEN, 'legacy-0');
+      expect(mockedApi.deleteFile).not.toHaveBeenCalledWith(TOKEN, 'keep-0');
+      expect(mockedApi.deleteFile).not.toHaveBeenCalledWith(TOKEN, 'sibling-0');
+      expect(mockedApi.deleteFile).not.toHaveBeenCalledWith(TOKEN, 'sibling-legacy');
+      expect(mockedApi.deleteFile).not.toHaveBeenCalledWith(TOKEN, 'foreign');
+      expect(mockedApi.deleteFile).toHaveBeenCalledTimes(3);
     });
   });
 
@@ -1619,11 +1702,15 @@ describe('GDriveRemoteStore', () => {
         TOKEN,
         expect.objectContaining({ name: 'p1.json' }),
         expect.any(String),
+        'drive',
+        undefined,
       );
       expect(mockedApi.createFile).toHaveBeenCalledWith(
         TOKEN,
         expect.objectContaining({ name: 'p2.json' }),
         expect.any(String),
+        'drive',
+        undefined,
       );
     });
   });
@@ -1699,6 +1786,7 @@ describe('GDriveRemoteStore', () => {
         }),
         JSON.stringify(index),
         'appDataFolder',
+        undefined,
       );
       expect(mockedApi.createFile).toHaveBeenCalledWith(
         TOKEN,
@@ -1870,6 +1958,8 @@ describe('GDriveRemoteStore', () => {
         { id: 'idx-id', name: 'index.json', mimeType: 'application/json', modifiedTime: '' },
       ]);
       mockedApi.getFileContentWithEtag
+        // probe of the cached index.json id
+        .mockResolvedValueOnce({ content: '{"remote":{"modified":1000}}', etag: '"v1"' })
         .mockResolvedValueOnce({ content: '{"remote":{"modified":1000}}', etag: '"v1"' })
         .mockResolvedValueOnce({
           content: '{"remote":{"modified":1000},"other":{"modified":2000}}',
@@ -2187,6 +2277,8 @@ describe('GDriveRemoteStore', () => {
         TOKEN,
         expect.objectContaining({ name: 'chunk-v1-video-generation-0' }),
         'replacement-data',
+        'drive',
+        undefined,
       );
     });
 
