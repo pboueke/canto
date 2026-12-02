@@ -2053,7 +2053,11 @@ export function createLocalStore(encryption: EncryptionService): LocalStore {
     },
 
     async getAttachmentStorageSize(path: string) {
-      assertAttachmentPathInBounds(path);
+      // A path outside this journal store (for example from an older app
+      // container) cannot exist here. Report it as missing, as sync did before
+      // the containment checks, without touching storage. Reads, deletes and
+      // streams still reject such paths.
+      if (!isAttachmentPathInBounds(path)) return { status: 'missing' as const };
       const file = new File(path);
       // File.size is metadata supplied by the filesystem; it deliberately does
       // not decrypt or materialize the legacy payload before the sync guard.

@@ -367,4 +367,76 @@ describe('Plan 21.1 Batch 1 — Sync & Cloud Import E2E', () => {
       expect(await localD.getAttachment(pageD.images[0].path, undefined)).not.toBe(rawImageBase64);
     },
   );
+
+  // -------------------------------------------------------------------------
+  // 0.21.8: pages store absolute attachment paths. When the app's documents
+  // folder moves (iOS reinstall/restore), old paths fall outside the current
+  // base. Sync must report them missing (as before 21.2), not fail every run.
+  // -------------------------------------------------------------------------
+  it.each(['native', 'web'] as const)(
+    'syncs a page whose attachment path is from an old app container (%s)',
+    async (platform) => {
+      const encryption = createEncryptionService();
+      const salt = uint8ToBase64(new Uint8Array(16).fill(31));
+      const key = await deriveKey('secret-pwd', base64ToUint8(salt), 1000);
+      mockActiveDocRoot = `/device-empty-path-${platform}`;
+      if (platform === 'web') {
+        // Earlier web cases leave records in the shared fake IndexedDB.
+        await new Promise<void>((resolve, reject) => {
+          const req = indexedDB.deleteDatabase('canto');
+          req.onsuccess = () => resolve();
+          req.onerror = () => reject(req.error);
+        });
+      }
+      const local =
+        platform === 'native'
+          ? createNativeLocalStore(encryption)
+          : createWebLocalStore(encryption);
+      await local.initialize();
+      const journalId = `j-empty-path-${platform}`;
+      const journal: JournalContent = {
+        id: journalId,
+        title: 'Imported',
+        icon: 'book',
+        date: '2026-05-01T00:00:00.000Z',
+        secure: true,
+        salt,
+        kdfIterations: 1000,
+        pages: [],
+        settings: makeSettings(),
+        version: 1,
+      };
+      await local.saveJournal(journal, key);
+      const lost: Attachment = {
+        id: 'att-lost',
+        path:
+          platform === 'native'
+            ? `/old-container/canto/${journalId}/attachments/lost`
+            : `old-base/canto/${journalId}/attachments/lost`,
+        name: 'lost.png',
+        type: 'image',
+        encrypted: true,
+        size: 9,
+        deleted: false,
+      };
+      const page: Page = {
+        id: 'p-lost',
+        text: 'Page whose image lived in the old container',
+        date: '2026-05-01T12:00:00.000Z',
+        tags: [],
+        images: [lost],
+        files: [],
+        comments: [],
+        modified: 3000,
+        deleted: false,
+      };
+      await local.savePage(journalId, page, key, true);
+
+      const remote = new GDriveRemoteStore();
+      await remote.connect({ accessToken: 'tok' });
+      const result = await new SyncEngine(local, remote).sync(journalId, key);
+      expect(result.uploaded).toContain('p-lost');
+      expect(result.errors ?? []).toEqual([]);
+    },
+  );
 });

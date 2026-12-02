@@ -2182,7 +2182,11 @@ export function createLocalStore(encryption: EncryptionService): LocalStore {
     },
 
     async getAttachmentStorageSize(path: string) {
-      assertAttachmentPathInBounds(path);
+      // A path outside this journal store (for example from an older app
+      // container) cannot exist here. Report it as missing, as sync did before
+      // the containment checks, without touching storage. Reads, deletes and
+      // streams still reject such paths.
+      if (!isAttachmentPathInBounds(path)) return { status: 'missing' as const };
       // Older records have no sidecar and are deliberately reported as unknown:
       // opening their value just to estimate its size would recreate the OOM path.
       const raw = await idbGet(`${path}.size`);
