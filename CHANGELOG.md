@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.21.10 - Biometric check on page links
+
+- **fix: opening a page from a direct link waits for the biometric check** — on a biometric journal without a password, the page could show for a moment before the fingerprint or face prompt.
+
 ## v0.21.9 - Web backup import
 
 - **fix: importing a backup works on web again** — the stricter web security policy from 0.21.6 blocked the browser from reading the picked backup file.
