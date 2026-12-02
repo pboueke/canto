@@ -56,7 +56,7 @@ On decryption, the layers are reversed: `stored ciphertext → device decrypt �
 
 ### Password-Derived Keys
 
-- Derived from user password + salt via PBKDF2-SHA256 (new journals default to 50,000 iterations; journals created before the setting existed use 20,000)
+- Derived from user password + salt via PBKDF2-SHA256 (new journals default to 50,000 iterations; a journal that stores no iteration count also uses 50,000, and only backup manifests without one fall back to the legacy 20,000)
 - **Cached in memory** while the journal is unlocked; screens hold a _lease_ bound to the key's epoch and stop writing the moment it is revoked
 - **Zeroed** (`Uint8Array.fill(0)`) on lock or auto-lock, after unsaved drafts have been flushed encrypted; sync, export and re-encryption work on private copies that are zeroed when they finish
 - JavaScript GC limitations mean this zeroing is best-effort — the runtime may retain copies
