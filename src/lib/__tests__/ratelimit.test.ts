@@ -93,6 +93,32 @@ describe('Rate limiter — escalating lockout', () => {
     }
   });
 
+  it('past 16 failures, allows one attempt after each 30min lockout instead of locking forever', async () => {
+    let now = 1_700_000_000_000;
+    const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      const limiter = createUnlockRateLimiter('forever');
+      for (let i = 0; i < 16; i++) {
+        await limiter.attempt();
+        now += 31 * 60_000;
+      }
+      // Every expired 30min lockout lets exactly one guess through; a failed
+      // guess (no reset) locks again for 30 minutes.
+      for (let round = 0; round < 3; round++) {
+        expect(await limiter.attempt()).toBe(true);
+        expect(await limiter.attempt()).toBe(false);
+        expect(await limiter.lockoutRemaining()).toBe(30 * 60_000);
+        now += 30 * 60_000;
+      }
+      // A correct password on the allowed attempt clears everything.
+      expect(await limiter.attempt()).toBe(true);
+      await limiter.reset();
+      for (let i = 0; i < 5; i++) expect(await limiter.attempt()).toBe(true);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
   it('state persists across limiter instances', async () => {
     const limiter1 = createUnlockRateLimiter();
     for (let i = 0; i < 4; i++) await limiter1.attempt();

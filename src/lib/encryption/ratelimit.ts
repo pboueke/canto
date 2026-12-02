@@ -15,10 +15,14 @@ interface RateLimitState {
  * - Attempts 7..10: allowed
  * - Attempt 11: 5m lockout
  * - Attempts 12..15: allowed
- * - Attempt >= 16: 30m lockout
+ * - Attempt 16: 30m lockout
+ * - From then on, one attempt is allowed after each 30m lockout expires, and
+ *   the next failure locks for another 30m (17 allowed, 18 locked, 19
+ *   allowed, ...). Locking every attempt from 16 on would refuse even the
+ *   correct password forever, because `attempt()` runs before verification.
  */
 function getLockoutDuration(attempts: number): number {
-  if (attempts >= 16) return 30 * 60_000; // 30 minutes
+  if (attempts >= 16 && (attempts - 16) % 2 === 0) return 30 * 60_000; // 30 minutes
   if (attempts === 11) return 5 * 60_000; // 5 minutes
   if (attempts === 6) return 30_000; // 30 seconds
   return 0;
