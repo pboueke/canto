@@ -139,9 +139,12 @@ function PageEditor() {
     secure: journalOverview?.metadata?.secure,
   });
   // The gate learns whether this journal needs biometrics from the overview,
-  // which loads independently of the page. Until it has loaded, a cold deep
-  // link must not show the page, or its content could flash before the prompt.
-  const gateUndecided = Platform.OS !== 'web' && !!journalId && overviewLoading;
+  // which loads independently of the page. Until it has loaded once, a cold
+  // deep link must not show the page, or its content could flash before the
+  // prompt. Later reloads (after every save) keep the previous overview, so
+  // they do not hide the page.
+  const gateUndecided =
+    Platform.OS !== 'web' && !!journalId && overviewLoading && journalOverview == null;
   const { save } = useSavePage(journalId, derivedKey);
   const { deletePage } = useDeletePage(journalId, derivedKey);
   const { tags: journalTags } = useJournalTags(journalId, derivedKey);
@@ -752,13 +755,7 @@ function PageEditor() {
 
   // No key in memory (web reload, deep link) and the page does not open:
   // the journal is locked, not empty.
-  if (
-    (revoked && locked) ||
-    locking ||
-    biometricPending ||
-    gateUndecided ||
-    (!derivedKey && !!pageError)
-  ) {
+  if ((revoked && locked) || locking || biometricPending || (!derivedKey && !!pageError)) {
     return (
       <ThemeContext.Provider value={themeContextValue}>
         <LockedPlaceholder />
@@ -795,7 +792,7 @@ function PageEditor() {
     );
   }
 
-  if (loading) {
+  if (loading || gateUndecided) {
     return (
       <ThemeContext.Provider value={themeContextValue}>
         <View

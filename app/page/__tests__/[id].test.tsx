@@ -759,7 +759,8 @@ describe('page route biometric gate (0.21.9)', () => {
     await act(async () => {});
     expect(utils.queryByTestId('page-content-text')).toBeNull();
     expect(utils.queryByText('Page p1 content')).toBeNull();
-    expect(utils.getByTestId('journal-locked')).toBeTruthy();
+    // An unlocked user sees the loading view, not "journal locked".
+    expect(utils.queryByTestId('journal-locked')).toBeNull();
 
     mockOverviewState = {
       overview: { metadata: { biometric: false, secure: false } },
@@ -771,5 +772,25 @@ describe('page route biometric gate (0.21.9)', () => {
       </JournalKeyProvider>,
     );
     await waitFor(() => expect(utils.getByTestId('page-content-text')).toBeTruthy());
+  });
+
+  it('keeps the page on screen while the overview reloads after a save', async () => {
+    mockOverviewState = {
+      overview: { metadata: { biometric: false, secure: false } },
+      loading: false,
+    };
+    const utils = await renderEditor();
+    mockOverviewState = {
+      overview: { metadata: { biometric: false, secure: false } },
+      loading: true,
+    };
+    utils.rerender(
+      <JournalKeyProvider>
+        <EditorWithKey />
+      </JournalKeyProvider>,
+    );
+    await act(async () => {});
+    expect(utils.getByTestId('page-content-text')).toBeTruthy();
+    expect(utils.queryByTestId('journal-locked')).toBeNull();
   });
 });
