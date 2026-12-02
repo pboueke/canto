@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.21.9 - Web backup import
+
+- **fix: importing a backup works on web again** — the stricter web security policy from 0.21.6 blocked the browser from reading the picked backup file.
+- docs: corrected the note on password key strength for older journals.
+
 ## v0.21.8 - Auto-lock, unlock limit and sync fixes
 
 - **fix: auto-lock works every time** — after the first auto-lock, later ones did nothing and left the journal key in memory.
