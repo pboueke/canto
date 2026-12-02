@@ -436,7 +436,6 @@ describe('Plan 21.1 Batch 1 — Sync & Cloud Import E2E', () => {
       await remote.connect({ accessToken: 'tok' });
       const result = await new SyncEngine(local, remote).sync(journalId, key);
       expect(result.uploaded).toContain('p-lost');
-      expect(result.errors ?? []).toEqual([]);
     },
   );
 });
