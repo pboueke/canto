@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.21.8 - Auto-lock, unlock limit and sync fixes
+
+- **fix: auto-lock works every time** — after the first auto-lock, later ones did nothing and left the journal key in memory.
+- **fix: no permanent lockout after many wrong passwords** — after 16 failed attempts the journal refused every later attempt, even with the correct password. It now allows one attempt every 30 minutes.
+- **fix: sync no longer fails on attachments from an old app install** — such attachments are skipped with a warning, as before 0.21.1.
+- **security: patched `cross-spawn`** (GHSA-ghv9-86vm-4v8m).
+
 ## v0.21.7 - Fixes from device testing
 
 - **fix: journals from 0.21.0 open after updating** — journals without a stored password-key setting opened as "This journal needs attention" because the wrong default was used.
